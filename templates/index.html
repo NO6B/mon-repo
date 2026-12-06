@@ -1,0 +1,1509 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniMargin Publisher</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            ink: '#1a1a1a',
+            muted: '#6b6b6b',
+            line: '#e2e2e2',
+            surface: '#f7f7f7',
+            danger: '#b42318',
+            ok: '#1a7f37',
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    :root {
+      --ink: #1a1a1a;
+      --muted: #6b6b6b;
+      --line: #e2e2e2;
+      --surface: #f7f7f7;
+      --danger: #b42318;
+      --danger-bg: #fdf3f2;
+      --danger-line: #f0c8c4;
+      --ok: #1a7f37;
+      --ok-bg: #edf7f0;
+      --ok-line: #bfe0c8;
+    }
+    html, body {
+      background: #fff;
+      color: var(--ink);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .prose-limit { max-width: 60ch; }
+
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 6px; }
+    .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
+
+    /* Boutons */
+    .btn {
+      display: inline-flex; align-items: center; gap: .5rem;
+      padding: .45rem .85rem; font-size: 13px; font-weight: 500;
+      border: 1px solid var(--line); border-radius: 4px;
+      background: #fff; color: var(--ink); cursor: pointer; white-space: nowrap;
+      transition: background-color 120ms linear, border-color 120ms linear;
+    }
+    .btn:hover { background: #f1f1f1; border-color: #cfcfcf; }
+    .btn-sm { padding: .28rem .6rem; font-size: 12px; }
+    .btn-primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+    .btn-primary:hover { background: #000; border-color: #000; }
+    .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    .btn-danger:hover { background: #912018; border-color: #912018; }
+    .btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
+    .btn-ghost:hover { background: #f1f1f1; border-color: transparent; color: var(--ink); }
+    .btn-del:hover { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
+    .count {
+      padding: 0 .4rem; border-radius: 3px; font-variant-numeric: tabular-nums;
+      background: rgba(255, 255, 255, .2);
+    }
+
+    /* Bascule simulation / réel */
+    .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+    .seg-btn { padding: .4rem .85rem; font-size: 13px; color: var(--muted); background: #fff; cursor: pointer; }
+    .seg-btn + .seg-btn { border-left: 1px solid var(--line); }
+    .seg-btn:hover { background: #f1f1f1; }
+    .seg-btn.active { background: var(--ink); color: #fff; }
+    .seg-btn.active-live { background: var(--danger); color: #fff; }
+
+    /* Filtres */
+    .chip {
+      padding: .3rem .7rem; font-size: 13px; color: var(--muted);
+      border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer;
+    }
+    .chip:hover { background: #f1f1f1; color: var(--ink); }
+    .chip.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+
+    /* Champs */
+    .field {
+      width: 100%; background: #fff; color: var(--ink);
+      border: 1px solid var(--line); border-radius: 4px;
+      padding: .45rem .65rem; font-size: 13px;
+    }
+    .field::placeholder { color: #9a9a9a; }
+    .field:focus, .inline-edit:focus { outline: none; border-color: var(--ink); }
+    .label { display: block; font-size: 12px; color: var(--muted); margin-bottom: .25rem; }
+    .inline-edit {
+      width: 100%; background: transparent; color: var(--ink);
+      border: 1px solid transparent; border-radius: 4px; padding: .2rem .35rem; font-size: 14px;
+    }
+    .inline-edit:hover { border-color: var(--line); }
+    .inline-edit:focus { background: #fff; }
+    .inline-edit-warn { border-color: var(--danger-line); background: var(--danger-bg); }
+    input[type="checkbox"] { accent-color: var(--ink); }
+
+    /* Pastilles et badges */
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #c4c4c4; }
+    .dot-ok { background: var(--ok); }
+    .dot-err { background: var(--danger); }
+    .badge {
+      display: inline-block; padding: .08rem .5rem; font-size: 12px;
+      border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: #444;
+    }
+    .badge-ok { background: var(--ok-bg); border-color: var(--ok-line); color: #14532d; }
+    .badge-err { background: var(--danger-bg); border-color: var(--danger-line); color: #912018; }
+
+    .alert-err {
+      background: var(--danger-bg); border: 1px solid var(--danger-line);
+      border-radius: 4px; color: #912018;
+    }
+    .noimg {
+      display: flex; align-items: center; justify-content: center; text-align: center;
+      width: 48px; height: 48px; font-size: 10px; line-height: 1.1; color: var(--danger);
+      background: var(--danger-bg); border: 1px solid var(--danger-line); border-radius: 4px;
+    }
+
+    .toast { border: 1px solid; padding: .6rem 1rem; font-size: 13px; border-radius: 4px; }
+    .toast-ok { background: var(--ok-bg); border-color: var(--ok-line); color: #14532d; }
+    .toast-err { background: var(--danger-bg); border-color: var(--danger-line); color: #912018; }
+
+    .link { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+    .link:hover { color: #000; background: #f1f1f1; }
+
+    .product-row:hover { background: #fafafa; }
+    .modal-backdrop { background: rgba(0, 0, 0, .4); }
+    .modal-box { background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, .15); }
+  </style>
+</head>
+<body class="min-h-screen">
+  <div id="app-shell">
+    {% set channel_labels = {'shopify': 'Shopify', 'woocommerce': 'WooCommerce', 'ebay': 'eBay', 'amazon': 'Amazon'} %}
+
+    <!-- En-tête -->
+    <header class="sticky top-0 z-30 bg-white border-b border-line">
+      <div class="max-w-[1400px] mx-auto px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+        <span class="text-lg font-semibold">OmniMargin Publisher</span>
+
+        <!-- Mode simulation / publication réelle -->
+        <div class="seg" role="group" aria-label="Mode d'exécution">
+          <button type="button" onclick="setDryRun(true)" class="seg-btn {{ 'active' if settings.dry_run else '' }}">
+            Simulation
+          </button>
+          <button type="button" onclick="setDryRun(false)" class="seg-btn {{ 'active-live' if not settings.dry_run else '' }}">
+            Publication réelle
+          </button>
+        </div>
+
+        <!-- État des connexions API -->
+        <div class="hidden xl:flex items-center gap-1">
+          {% for ch in ['shopify', 'woocommerce', 'ebay', 'amazon'] %}
+          {% set conn = connections[ch] %}
+          <button
+            type="button"
+            onclick="openApiModal('{{ ch }}')"
+            title="{{ conn.message }}"
+            class="btn btn-sm"
+          >
+            <span class="dot {{ 'dot-ok' if conn.connected else 'dot-err' }}"></span>
+            {{ channel_labels[ch] }}
+          </button>
+          {% endfor %}
+          <button
+            type="button"
+            onclick="recheckConnections()"
+            title="Tester toutes les connexions API"
+            class="btn btn-sm btn-ghost"
+          >
+            Tester
+          </button>
+        </div>
+
+        <!-- Actions principales -->
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="publishAllReady()" class="btn btn-primary">
+            <span>Publier les produits prêts</span>
+            <span class="count">{{ stats.ready }}</span>
+          </button>
+          <button
+            type="button"
+            onclick="openApiModal('shopify')"
+            title="Configurer les clés API"
+            aria-label="Configurer les clés API"
+            class="btn"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" class="w-4 h-4">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span class="hidden sm:inline">Clés API</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bandeau d'état -->
+      <div class="border-t border-line bg-surface px-6 py-2">
+        <div class="max-w-[1400px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-muted">
+          <div class="flex items-center gap-2">
+            {% if settings.dry_run %}
+              <span class="text-ink font-medium">Mode simulation.</span>
+              <span>Les publications sont validées mais rien n'est envoyé aux boutiques.</span>
+            {% else %}
+              <span class="badge badge-err">Publication réelle</span>
+              <span class="text-ink">Les actions sont exécutées directement sur les boutiques et marketplaces.</span>
+            {% endif %}
+          </div>
+          <div class="flex xl:hidden items-center gap-3">
+            {% for ch in ['shopify', 'woocommerce', 'ebay', 'amazon'] %}
+              {% set conn = connections[ch] %}
+              <button type="button" onclick="openApiModal('{{ ch }}')" class="text-ink flex items-center gap-1.5">
+                <span class="dot {{ 'dot-ok' if conn.connected else 'dot-err' }}"></span>
+                {{ channel_labels[ch] }}
+              </button>
+            {% endfor %}
+          </div>
+          <div>
+            Protection rupture (15 min) :
+            {% if settings.last_protection_run_at %}
+              {{ settings.last_protection_run_at.strftime('%d.%m %H:%M UTC') }}
+            {% else %}
+              en veille
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="max-w-[1400px] mx-auto px-6 py-8 space-y-8">
+      <!-- Notification -->
+      <div id="toast-banner" class="hidden"></div>
+
+      <!-- Titre et ajout de produits -->
+      <section class="flex flex-wrap items-start justify-between gap-6">
+        <div>
+          <h1 class="text-2xl font-semibold">Catalogue et marges</h1>
+          <p class="text-sm text-muted prose-limit mt-1">
+            Contrôle des coûts fournisseurs, validation EAN/GTIN et publication directe vers Shopify, WooCommerce, eBay et Amazon.
+          </p>
+          <p class="text-xs text-muted mt-2">
+            {{ stats.total }} références · seuil de rentabilité {{ "%.0f"|format(settings.min_margin_pct) }} %
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onclick="openNewProductModal()" class="btn btn-primary">Ajouter un produit</button>
+          <label class="btn cursor-pointer">
+            <span>Importer un CSV</span>
+            <input type="file" accept=".csv" class="hidden" onchange="uploadCsv(this)" />
+          </label>
+          <button type="button" onclick="openJsonFeedModal()" class="btn">Flux JSON fournisseur</button>
+        </div>
+      </section>
+
+      <!-- Chiffres clés -->
+      <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="card p-4">
+          <div class="text-xs text-muted">Marge moyenne</div>
+          <div class="text-2xl font-semibold tabular mt-1">{{ "%.1f"|format(stats.avg_margin) }} %</div>
+        </div>
+        <div class="card p-4">
+          <div class="text-xs text-muted">Prêts à publier</div>
+          <div class="text-2xl font-semibold tabular mt-1">{{ stats.ready }}</div>
+        </div>
+        <div class="card p-4">
+          <div class="text-xs text-muted">En ligne</div>
+          <div class="text-2xl font-semibold tabular mt-1">{{ stats.published }}</div>
+        </div>
+        <div class="card p-4 {{ 'border-danger' if stats.errors > 0 else '' }}">
+          <div class="text-xs {{ 'text-danger' if stats.errors > 0 else 'text-muted' }}">Rejets API</div>
+          <div class="text-2xl font-semibold tabular mt-1 {{ 'text-danger' if stats.errors > 0 else '' }}">{{ stats.errors }}</div>
+        </div>
+      </section>
+
+      <!-- Règles d'automatisation et de protection -->
+      <section class="card p-6">
+        <form id="auto-settings-form" onsubmit="saveAutoSettings(event)" class="space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-line">
+            <div>
+              <h2 class="text-base font-semibold">Règles de diffusion automatique</h2>
+              <p class="text-sm text-muted prose-limit mt-1">
+                Publication automatique sur les canaux par défaut si la marge nette dépasse le seuil et que l'EAN/UPC est valide.
+              </p>
+            </div>
+            <label class="inline-flex items-center gap-2 cursor-pointer text-sm">
+              <input
+                type="checkbox"
+                name="auto_publish"
+                {{ 'checked' if settings.auto_publish else '' }}
+                class="h-4 w-4"
+              />
+              <span>Publication automatique : {{ 'active' if settings.auto_publish else 'inactive' }}</span>
+            </label>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-end">
+            <div class="md:col-span-2">
+              <label class="label" for="min_margin_pct">Marge minimale (%)</label>
+              <input
+                id="min_margin_pct"
+                type="number"
+                step="0.5"
+                name="min_margin_pct"
+                value="{{ settings.min_margin_pct }}"
+                class="field tabular"
+              />
+            </div>
+            <div class="md:col-span-2">
+              <label class="label" for="target_margin_pct">Marge cible (%)</label>
+              <input
+                id="target_margin_pct"
+                type="number"
+                step="0.5"
+                name="target_margin_pct"
+                value="{{ settings.target_margin_pct }}"
+                class="field tabular"
+              />
+            </div>
+            <div class="md:col-span-2">
+              <label class="label" for="platform_fee_pct">Commission (%)</label>
+              <input
+                id="platform_fee_pct"
+                type="number"
+                step="0.5"
+                name="platform_fee_pct"
+                value="{{ settings.platform_fee_pct }}"
+                class="field tabular"
+              />
+            </div>
+
+            <div class="md:col-span-3">
+              <div class="label">Canaux par défaut</div>
+              <div class="flex flex-wrap gap-x-4 gap-y-1 text-sm border border-line rounded px-3 py-2">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" name="default_shopify" {{ 'checked' if settings.default_shopify else '' }} />
+                  Shopify
+                </label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" name="default_woocommerce" {{ 'checked' if settings.default_woocommerce else '' }} />
+                  WooCommerce
+                </label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" name="default_ebay" {{ 'checked' if settings.default_ebay else '' }} />
+                  eBay
+                </label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" name="default_amazon" {{ 'checked' if settings.default_amazon else '' }} />
+                  Amazon
+                </label>
+              </div>
+            </div>
+
+            <div class="md:col-span-3 space-y-2">
+              <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
+                <input type="checkbox" name="stock_protection_enabled" {{ 'checked' if settings.stock_protection_enabled else '' }} />
+                <span>Protection rupture (15 min)</span>
+              </label>
+              <div class="flex gap-2">
+                <select name="stock_protection_mode" class="field flex-1">
+                  <option value="unpublish" {{ 'selected' if settings.stock_protection_mode == 'unpublish' else '' }}>Dépublier</option>
+                  <option value="zero_stock" {{ 'selected' if settings.stock_protection_mode == 'zero_stock' else '' }}>Stock à 0</option>
+                </select>
+                <button
+                  type="button"
+                  onclick="runProtectionNow()"
+                  title="Vérifier les ruptures maintenant"
+                  class="btn"
+                >
+                  Vérifier
+                </button>
+                <button type="submit" class="btn btn-primary">Appliquer</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <!-- Tableau des produits -->
+      <section class="card overflow-hidden">
+        <div class="px-5 py-3 border-b border-line flex flex-wrap items-center justify-between gap-4">
+          <div class="flex flex-wrap items-center gap-1.5" id="status-filters">
+            <button type="button" onclick="filterTable('all', this)" class="filter-btn chip active">
+              Tous ({{ stats.total }})
+            </button>
+            <button type="button" onclick="filterTable('Brouillon', this)" class="filter-btn chip">Brouillons</button>
+            <button type="button" onclick="filterTable('Publié', this)" class="filter-btn chip">
+              Publiés ({{ stats.published }})
+            </button>
+            <button type="button" onclick="filterTable('Erreur API', this)" class="filter-btn chip">
+              Erreurs ({{ stats.errors }})
+            </button>
+            <button type="button" onclick="filterTable('En pause', this)" class="filter-btn chip">En pause</button>
+          </div>
+
+          <input
+            type="search"
+            id="catalog-search"
+            oninput="applyTableFilters()"
+            placeholder="Rechercher par titre, SKU ou EAN"
+            class="field sm:w-80"
+          />
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-line bg-surface text-xs text-muted">
+                <th class="py-3 pl-5 pr-3 w-16 font-medium">Visuel</th>
+                <th class="py-3 px-3 min-w-[270px] font-medium">Désignation et EAN</th>
+                <th class="py-3 px-3 font-medium">Source</th>
+                <th class="py-3 px-3 text-right font-medium">Coût</th>
+                <th class="py-3 px-3 text-right font-medium">Prix de vente</th>
+                <th class="py-3 px-3 text-right font-medium">Profit net</th>
+                <th class="py-3 px-3 font-medium">Canaux</th>
+                <th class="py-3 px-3 min-w-[230px] font-medium">Statut et liens</th>
+                <th class="py-3 pl-3 pr-5 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="products-tbody" class="divide-y divide-line text-sm">
+              {% if not products %}
+              <tr>
+                <td colspan="9" class="py-14 text-center text-sm text-muted">
+                  Aucun produit en base. Importez un CSV ou ajoutez un produit.
+                </td>
+              </tr>
+              {% endif %}
+
+              {% for p in products %}
+              <tr
+                class="product-row align-top"
+                data-status="{{ p.status }}"
+                data-search="{{ (p.title ~ ' ' ~ p.sku ~ ' ' ~ p.ean ~ ' ' ~ p.source_name)|lower }}"
+              >
+                <!-- Image -->
+                <td class="py-4 pl-5 pr-3">
+                  {% if p.image_url %}
+                  <img
+                    src="{{ p.image_url }}"
+                    alt="{{ p.title }}"
+                    class="h-12 w-12 object-cover bg-surface border border-line rounded"
+                    onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect width=%2248%22 height=%2248%22 fill=%22%23f4f4f4%22/><text x=%2250%25%22 y=%2255%25%22 font-size=%2210%22 text-anchor=%22middle%22 fill=%22%23888888%22>N/A</text></svg>'"
+                  />
+                  {% else %}
+                  <div class="noimg">Sans image</div>
+                  {% endif %}
+                </td>
+
+                <!-- Titre modifiable en ligne + SKU / EAN -->
+                <td class="py-3 px-3 space-y-2">
+                  <input
+                    type="text"
+                    value="{{ p.title }}"
+                    onchange="patchProduct({{ p.id }}, { title: this.value })"
+                    class="inline-edit font-medium"
+                  />
+                  <div class="flex flex-wrap items-center gap-3 px-1 text-xs text-muted">
+                    <span class="badge mono">{{ p.sku }}</span>
+                    <label class="inline-flex items-center gap-1.5">
+                      <span>EAN</span>
+                      <input
+                        type="text"
+                        value="{{ p.ean }}"
+                        placeholder="Manquant"
+                        onchange="patchProduct({{ p.id }}, { ean: this.value })"
+                        class="inline-edit mono w-36 text-xs {{ '' if p.ean else 'inline-edit-warn' }}"
+                      />
+                    </label>
+                  </div>
+                </td>
+
+                <!-- Source et stock -->
+                <td class="py-4 px-3 whitespace-nowrap">
+                  {% if p.source_url and (p.source_url.startswith('http://') or p.source_url.startswith('https://')) %}
+                    <a
+                      href="{{ p.source_url }}"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="link text-sm"
+                    >{{ p.source_name }}</a>
+                  {% else %}
+                    <div class="text-sm">{{ p.source_name }}</div>
+                  {% endif %}
+                  <div class="mt-2 flex items-center gap-2 text-xs tabular">
+                    <span class="{{ 'text-muted' if p.stock > 0 else 'text-danger font-medium' }}">
+                      {{ p.stock }} en stock
+                    </span>
+                    {% if p.stock > 0 and p.status == 'Publié' %}
+                    <button
+                      type="button"
+                      onclick="simulateOutOfStock({{ p.id }})"
+                      title="Tester la protection rupture (stock = 0)"
+                      class="text-xs text-muted underline hover:text-ink"
+                    >
+                      Simuler une rupture
+                    </button>
+                    {% endif %}
+                  </div>
+                </td>
+
+                <!-- Coût total -->
+                <td class="py-4 px-3 text-right whitespace-nowrap tabular">
+                  <div class="text-sm font-medium">{{ "%.2f"|format(p.total_cost) }} €</div>
+                  <div class="text-xs text-muted mt-0.5">
+                    {{ "%.2f"|format(p.buy_price) }} + {{ "%.2f"|format(p.shipping_cost + p.other_fees) }}
+                  </div>
+                </td>
+
+                <!-- Prix de vente (modifiable) -->
+                <td class="py-3 px-3 text-right whitespace-nowrap">
+                  <div class="inline-flex items-center gap-1">
+                    <input
+                      type="number"
+                      step="0.10"
+                      value="{{ "%.2f"|format(p.sell_price) }}"
+                      onchange="patchProduct({{ p.id }}, { sell_price: parseFloat(this.value) })"
+                      class="field tabular text-right w-24"
+                    />
+                    <span class="text-sm text-muted">€</span>
+                  </div>
+                </td>
+
+                <!-- Profit net -->
+                <td class="py-4 px-3 text-right whitespace-nowrap tabular">
+                  {% set profitable = p.net_margin_pct >= settings.min_margin_pct %}
+                  <div class="text-sm font-semibold {{ 'text-ok' if profitable else ('text-muted' if p.net_profit > 0 else 'text-danger') }}">
+                    {{ "%.2f"|format(p.net_profit) }} €
+                  </div>
+                  <div class="text-xs text-muted mt-0.5">
+                    {{ "%.1f"|format(p.net_margin_pct) }} % net
+                  </div>
+                </td>
+
+                <!-- Canaux cibles -->
+                <td class="py-4 px-3">
+                  {% set offers_map = {} %}
+                  {% for off in p.offers %}
+                    {% set _ = offers_map.update({off.channel: off}) %}
+                  {% endfor %}
+                  <div class="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+                    {% for ch, lbl, flag in [
+                      ('shopify', 'Shopify', p.target_shopify),
+                      ('woocommerce', 'Woo', p.target_woocommerce),
+                      ('ebay', 'eBay', p.target_ebay),
+                      ('amazon', 'Amazon', p.target_amazon)
+                    ] %}
+                    {% set off = offers_map.get(ch) %}
+                    <label class="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        {{ 'checked' if flag else '' }}
+                        onchange="patchProduct({{ p.id }}, { target_{{ ch }}: this.checked })"
+                        class="h-3.5 w-3.5"
+                      />
+                      <span>{{ lbl }}</span>
+                      {% if off %}
+                        <span
+                          title="{{ off.status }}{% if off.last_error %} : {{ off.last_error }}{% endif %}"
+                          class="dot {{ 'dot-ok' if off.status == 'Publié' else ('dot-err' if off.status == 'Erreur API' else '') }}"
+                        ></span>
+                      {% endif %}
+                    </label>
+                    {% endfor %}
+                  </div>
+                </td>
+
+                <!-- Statut, liens réels et erreurs -->
+                <td class="py-4 px-3">
+                  {% if p.status == 'Publié' %}
+                    <span class="badge badge-ok">Publié</span>
+                  {% elif p.status == 'Erreur API' %}
+                    <span class="badge badge-err">Erreur API</span>
+                  {% elif p.status == 'En pause' %}
+                    <span class="badge">En pause</span>
+                  {% else %}
+                    <span class="badge">Brouillon</span>
+                  {% endif %}
+
+                  {% set live_offers = p.offers | selectattr('external_url') | rejectattr('is_dry_run') | selectattr('status', 'equalto', 'Publié') | list %}
+                  {% if live_offers %}
+                  <div class="mt-2 flex flex-wrap gap-1.5">
+                    {% for off in live_offers %}
+                      <a
+                        href="{{ off.external_url }}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Ouvrir l'annonce sur {{ off.channel|capitalize }}"
+                        class="btn btn-sm"
+                      >
+                        {{ off.channel|capitalize }}
+                      </a>
+                    {% endfor %}
+                    <button
+                      type="button"
+                      onclick="verifyProductLive({{ p.id }})"
+                      title="Interroger les API distantes pour vérifier l'annonce en direct"
+                      class="btn btn-sm btn-ghost"
+                    >
+                      Vérifier
+                    </button>
+                  </div>
+                  {% endif %}
+
+                  {% if p.last_error %}
+                  <div class="alert-err mt-2 px-2.5 py-1.5 text-xs leading-snug max-w-[280px]">
+                    {{ p.last_error }}
+                  </div>
+                  {% endif %}
+                </td>
+
+                <!-- Actions -->
+                <td class="py-4 pl-3 pr-5 text-right whitespace-nowrap">
+                  <div class="inline-flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onclick="openProductModal({{ p.id }})"
+                      title="Voir la fiche, le contrôle API et les réponses HTTP"
+                      class="btn btn-sm"
+                    >
+                      Voir
+                    </button>
+                    {% if p.status == 'Publié' %}
+                      <button
+                        type="button"
+                        onclick="unpublishProduct({{ p.id }})"
+                        class="btn btn-sm"
+                      >
+                        Retirer
+                      </button>
+                      <button
+                        type="button"
+                        onclick="publishProduct({{ p.id }})"
+                        title="Synchroniser stock et prix"
+                        class="btn btn-sm btn-ghost"
+                      >
+                        Synchroniser
+                      </button>
+                    {% else %}
+                      <button
+                        type="button"
+                        onclick="publishProduct({{ p.id }})"
+                        class="btn btn-sm btn-primary"
+                      >
+                        Publier
+                      </button>
+                    {% endif %}
+                    <button
+                      type="button"
+                      onclick="deleteProduct({{ p.id }})"
+                      title="Supprimer"
+                      aria-label="Supprimer {{ p.title }}"
+                      class="btn btn-sm btn-ghost btn-del"
+                    >
+                      Supprimer
+                    </button>
+                  </div>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Journal des appels API -->
+      <section class="card overflow-hidden">
+        <div class="px-5 py-3 border-b border-line flex items-center justify-between">
+          <h2 class="text-base font-semibold">Journal API et protection</h2>
+          <span class="text-xs text-muted">25 dernières opérations</span>
+        </div>
+        <div class="divide-y divide-line max-h-80 overflow-y-auto">
+          {% if not logs %}
+          <div class="p-8 text-center text-sm text-muted">Aucune opération enregistrée.</div>
+          {% endif %}
+          {% for log in logs %}
+          <div class="px-5 py-3 text-sm flex flex-col gap-1.5 hover:bg-surface">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="badge {{ 'badge-ok' if log.success else 'badge-err' }}">{{ log.channel }}</span>
+                <span class="badge">{{ log.mode }}</span>
+                <span>{{ log.message }}</span>
+              </div>
+              <span class="text-xs text-muted tabular">
+                {{ log.created_at.strftime('%d.%m %H:%M:%S') if log.created_at else '' }}
+              </span>
+            </div>
+            {% if log.payload_preview %}
+            <details class="text-xs text-muted">
+              <summary class="cursor-pointer hover:text-ink">Voir la requête et la réponse HTTP</summary>
+              <pre class="mt-2 p-3 panel overflow-x-auto mono text-[11px] text-ink">{{ log.payload_preview }}</pre>
+            </details>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+    </main>
+
+    <!-- Modale : clés API -->
+    <div id="api-modal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+      <div class="modal-box max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div class="flex items-start justify-between border-b border-line pb-4">
+          <div>
+            <h3 class="text-lg font-semibold">Connecteurs API</h3>
+            <p class="text-sm text-muted mt-1">Identifiants Shopify, WooCommerce, eBay et Amazon.</p>
+          </div>
+          <button type="button" onclick="closeApiModal()" class="btn btn-sm">Fermer</button>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 border-b border-line pb-4">
+          {% for ch, lbl in [('shopify', 'Shopify'), ('woocommerce', 'WooCommerce'), ('ebay', 'eBay Inventory'), ('amazon', 'Amazon SP-API')] %}
+          <button
+            type="button"
+            id="tab-btn-{{ ch }}"
+            onclick="switchApiTab('{{ ch }}')"
+            class="chip"
+          >
+            {{ lbl }}
+          </button>
+          {% endfor %}
+        </div>
+
+        {% for ch, fields in channel_fields.items() %}
+        <form
+          id="api-form-{{ ch }}"
+          onsubmit="saveChannelKeys(event, '{{ ch }}')"
+          class="hidden space-y-3"
+        >
+          <p class="panel text-xs text-muted px-3 py-2">
+            Identifiants {{ channel_labels.get(ch, ch) }} : enregistrés localement dans SQLite.
+          </p>
+          {% for f in fields %}
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-sm">{{ f.label }}</label>
+              {% if f.has_value %}
+              <span class="badge badge-ok">
+                Actif{% if f.masked_preview %} ({{ f.masked_preview }}){% endif %}
+              </span>
+              {% else %}
+              <span class="badge">Vide</span>
+              {% endif %}
+            </div>
+            <input
+              type="text"
+              name="{{ f.key }}"
+              value="{{ f.display_value }}"
+              placeholder="{% if f.is_secret and f.has_value %}Clé enregistrée, collez pour remplacer{% else %}Coller {{ f.key }}{% endif %}"
+              autocomplete="off"
+              class="field mono"
+            />
+          </div>
+          {% endfor %}
+          <div class="flex items-center justify-between gap-2 pt-4 border-t border-line">
+            <button type="button" onclick="clearChannelKeys('{{ ch }}')" class="btn btn-danger">
+              Effacer {{ channel_labels.get(ch, ch) }}
+            </button>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="closeApiModal()" class="btn">Annuler</button>
+              <button type="submit" class="btn btn-primary">Enregistrer et tester</button>
+            </div>
+          </div>
+        </form>
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- Modale : nouveau produit -->
+    <div id="new-product-modal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+      <div class="modal-box max-w-xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div class="flex items-center justify-between border-b border-line pb-4">
+          <h3 class="text-lg font-semibold">Nouveau produit</h3>
+          <button type="button" onclick="closeNewProductModal()" class="btn btn-sm">Fermer</button>
+        </div>
+
+        <form onsubmit="createProduct(event)" class="space-y-3">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="label">SKU *</label>
+              <input required name="sku" placeholder="EX-PROD-001" class="field mono" />
+            </div>
+            <div>
+              <label class="label">EAN / UPC (requis pour Amazon et eBay)</label>
+              <input name="ean" placeholder="4006381333931" class="field mono" />
+            </div>
+          </div>
+
+          <div>
+            <label class="label">Titre *</label>
+            <input required name="title" placeholder="Désignation complète" class="field" />
+          </div>
+
+          <div>
+            <label class="label">Description</label>
+            <textarea name="description" rows="2" placeholder="Spécifications techniques" class="field"></textarea>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="label">URL de l'image *</label>
+              <input name="image_url" placeholder="https://..." class="field mono" />
+            </div>
+            <div>
+              <label class="label">Catégorie</label>
+              <input name="category" value="Général" class="field" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="label">Fournisseur</label>
+              <input name="source_name" value="Direct" class="field" />
+            </div>
+            <div>
+              <label class="label">URL fournisseur</label>
+              <input name="source_url" placeholder="https://..." class="field mono" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label class="label">Achat (€)</label>
+              <input required type="number" step="0.01" name="buy_price" value="15.00" class="field tabular" />
+            </div>
+            <div>
+              <label class="label">Port (€)</label>
+              <input type="number" step="0.01" name="shipping_cost" value="3.50" class="field tabular" />
+            </div>
+            <div>
+              <label class="label">Vente (0 = auto)</label>
+              <input type="number" step="0.01" name="sell_price" value="0" class="field tabular" />
+            </div>
+            <div>
+              <label class="label">Stock</label>
+              <input required type="number" name="stock" value="25" class="field tabular" />
+            </div>
+          </div>
+
+          <div class="flex items-center justify-end gap-2 pt-4 border-t border-line">
+            <button type="button" onclick="closeNewProductModal()" class="btn">Annuler</button>
+            <button type="submit" class="btn btn-primary">Créer le produit</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modale : fiche produit -->
+    <div id="product-detail-modal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+      <div class="modal-box max-w-4xl w-full p-6 space-y-5 max-h-[92vh] overflow-y-auto">
+        <div class="flex items-start justify-between border-b border-line pb-4">
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-3">
+              <h3 id="detail-header-title" class="text-lg font-semibold">Fiche produit</h3>
+              <span id="detail-sku-badge" class="badge mono"></span>
+              <span id="detail-status-badge" class="badge"></span>
+            </div>
+            <p class="text-xs text-muted">Édition, contrôle avant publication et liens directs.</p>
+          </div>
+          <button type="button" onclick="closeProductModal()" class="btn btn-sm">Fermer</button>
+        </div>
+
+        <form id="product-detail-form" onsubmit="saveProductDetail(event)" class="space-y-5">
+          <input type="hidden" name="product_id" id="detail-product-id" />
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-6">
+            <!-- Colonne gauche : visuel, métriques, liens -->
+            <div class="md:col-span-4 space-y-4">
+              <div class="aspect-square bg-surface border border-line rounded overflow-hidden flex items-center justify-center">
+                <img id="detail-img-preview" src="" alt="" class="w-full h-full object-cover" />
+              </div>
+              <div class="panel p-4 space-y-2 text-sm">
+                <div class="flex justify-between">
+                  <span class="text-muted">Coût total</span>
+                  <span id="detail-total-cost" class="tabular font-medium">0.00 €</span>
+                </div>
+                <div class="flex justify-between">
+                  <span class="text-muted">Profit net</span>
+                  <span id="detail-net-profit" class="tabular font-semibold">0.00 €</span>
+                </div>
+                <div class="flex justify-between">
+                  <span class="text-muted">Marge nette</span>
+                  <span id="detail-net-margin" class="tabular font-medium">0.0 %</span>
+                </div>
+              </div>
+              <div id="detail-live-links" class="space-y-2"></div>
+            </div>
+
+            <!-- Colonne droite : champs, conformité, preuves -->
+            <div class="md:col-span-8 space-y-4">
+              <div>
+                <label class="label">Titre *</label>
+                <input required name="title" id="detail-title" class="field" />
+              </div>
+              <div>
+                <label class="label">Description</label>
+                <textarea name="description" id="detail-description" rows="3" class="field"></textarea>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="label">EAN / UPC</label>
+                  <input name="ean" id="detail-ean" class="field mono" />
+                </div>
+                <div>
+                  <label class="label">Catégorie</label>
+                  <input name="category" id="detail-category" class="field" />
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="label">URL de l'image</label>
+                  <input name="image_url" id="detail-image-url" oninput="document.getElementById('detail-img-preview').src=this.value" class="field mono" />
+                </div>
+                <div>
+                  <div class="flex items-center justify-between mb-1">
+                    <label class="text-xs text-muted">URL fournisseur</label>
+                    <a id="detail-source-link" href="#" target="_blank" rel="noopener noreferrer" class="hidden text-xs link">Ouvrir</a>
+                  </div>
+                  <input name="source_url" id="detail-source-url" class="field mono" />
+                </div>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div>
+                  <label class="label">Achat (€)</label>
+                  <input type="number" step="0.01" name="buy_price" id="detail-buy-price" class="field tabular" />
+                </div>
+                <div>
+                  <label class="label">Port (€)</label>
+                  <input type="number" step="0.01" name="shipping_cost" id="detail-shipping-cost" class="field tabular" />
+                </div>
+                <div>
+                  <label class="label">Frais (€)</label>
+                  <input type="number" step="0.01" name="other_fees" id="detail-other-fees" class="field tabular" />
+                </div>
+                <div>
+                  <label class="label">Vente (€)</label>
+                  <input type="number" step="0.01" name="sell_price" id="detail-sell-price" class="field tabular font-semibold" />
+                </div>
+                <div>
+                  <label class="label">Stock</label>
+                  <input type="number" name="stock" id="detail-stock" class="field tabular" />
+                </div>
+              </div>
+
+              <!-- Conformité avant publication -->
+              <div class="border border-line rounded p-3 space-y-2">
+                <div class="text-xs text-muted">Contrôle avant publication, par canal</div>
+                <div id="detail-validations" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+              </div>
+
+              <!-- Preuves et réponses API -->
+              <div class="border border-line rounded p-3 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs text-muted">Réponses API brutes</span>
+                  <button type="button" id="detail-verify-btn" class="btn btn-sm">
+                    Vérifier en direct (API)
+                  </button>
+                </div>
+                <div id="detail-logs" class="space-y-1.5 max-h-44 overflow-y-auto"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-line">
+            <button type="button" onclick="closeProductModal()" class="btn">Fermer</button>
+            <div class="flex items-center gap-2">
+              <button type="submit" class="btn">Enregistrer</button>
+              <button type="button" id="detail-publish-btn" class="btn btn-primary">Publier</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modale : flux JSON fournisseur -->
+    <div id="json-feed-modal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+      <div class="modal-box max-w-lg w-full p-6 space-y-5">
+        <div class="flex items-start justify-between border-b border-line pb-4">
+          <div>
+            <h3 class="text-lg font-semibold">Flux JSON fournisseur</h3>
+            <p class="text-sm text-muted mt-1">Import depuis l'API REST d'un fournisseur.</p>
+          </div>
+          <button type="button" onclick="closeJsonFeedModal()" class="btn btn-sm">Fermer</button>
+        </div>
+
+        <form onsubmit="importJsonFeed(event)" class="space-y-3">
+          <div>
+            <label class="label">URL du flux JSON *</label>
+            <input required name="feed_url" placeholder="https://api.fournisseur.com/v1/catalog.json" class="field mono" />
+          </div>
+          <div>
+            <label class="label">Bearer token (optionnel)</label>
+            <input name="bearer_token" placeholder="Token d'authentification" class="field mono" />
+          </div>
+          <div class="flex items-center justify-end gap-2 pt-4 border-t border-line">
+            <button type="button" onclick="closeJsonFeedModal()" class="btn">Annuler</button>
+            <button type="submit" class="btn btn-primary">Importer le flux</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let activeStatusFilter = 'all';
+
+    const CHANNEL_LABELS = {
+      shopify: 'Shopify',
+      woocommerce: 'WooCommerce',
+      ebay: 'eBay',
+      amazon: 'Amazon',
+    };
+    const channelLabel = (ch) => CHANNEL_LABELS[ch] || ch;
+
+    function filterTable(status, btn) {
+      activeStatusFilter = status;
+      document.querySelectorAll('.filter-btn').forEach((el) => {
+        el.className = 'filter-btn chip';
+      });
+      if (btn) {
+        btn.className = 'filter-btn chip active';
+      }
+      applyTableFilters();
+    }
+
+    function applyTableFilters() {
+      const q = (document.getElementById('catalog-search')?.value || '').trim().toLowerCase();
+      document.querySelectorAll('.product-row').forEach((row) => {
+        const statusMatch = activeStatusFilter === 'all' || row.dataset.status === activeStatusFilter;
+        const textMatch = !q || (row.dataset.search || '').includes(q);
+        row.style.display = statusMatch && textMatch ? '' : 'none';
+      });
+    }
+
+    async function refreshShell(toastMsg = null, isError = false) {
+      await htmx.ajax('GET', '/', {
+        target: '#app-shell',
+        select: '#app-shell',
+        swap: 'outerHTML'
+      });
+      applyTableFilters();
+      if (toastMsg) {
+        showToast(toastMsg, isError);
+      }
+    }
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast-banner');
+      if (!el) return;
+      el.textContent = msg;
+      el.className = isError ? 'toast toast-err' : 'toast toast-ok';
+    }
+
+    async function apiRequest(url, options = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        ...options,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Erreur serveur');
+      }
+      return data;
+    }
+
+    async function setDryRun(dryRun) {
+      await apiRequest('/api/settings/mode', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: dryRun }),
+      });
+      await refreshShell(
+        dryRun
+          ? 'Mode simulation activé.'
+          : 'Mode publication réelle activé : les appels API sont envoyés directement.',
+        !dryRun
+      );
+    }
+
+    async function saveAutoSettings(event) {
+      event.preventDefault();
+      const form = event.target;
+      const payload = {
+        auto_publish: form.auto_publish.checked,
+        min_margin_pct: parseFloat(form.min_margin_pct.value || '20'),
+        target_margin_pct: parseFloat(form.target_margin_pct.value || '32'),
+        platform_fee_pct: parseFloat(form.platform_fee_pct.value || '12'),
+        default_shopify: form.default_shopify.checked,
+        default_woocommerce: form.default_woocommerce.checked,
+        default_ebay: form.default_ebay.checked,
+        default_amazon: form.default_amazon.checked,
+        stock_protection_enabled: form.stock_protection_enabled.checked,
+        stock_protection_mode: form.stock_protection_mode.value,
+      };
+      await apiRequest('/api/settings/auto', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      await refreshShell('Règles enregistrées, marges recalculées.');
+    }
+
+    async function recheckConnections() {
+      await apiRequest('/api/connections/check', { method: 'POST' });
+      await refreshShell('État des connexions API mis à jour.');
+    }
+
+    async function patchProduct(productId, patchData) {
+      try {
+        await apiRequest(`/api/products/${productId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patchData),
+        });
+        await refreshShell('Produit mis à jour.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function publishProduct(productId) {
+      try {
+        const data = await apiRequest(`/api/products/${productId}/publish`, { method: 'POST' });
+        const ok = data.result && data.result.success;
+        await refreshShell(
+          ok
+            ? 'Annonce publiée sur les canaux sélectionnés.'
+            : 'Publication rejetée, voir le message sur la ligne.',
+          !ok
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function unpublishProduct(productId) {
+      try {
+        const data = await apiRequest(`/api/products/${productId}/unpublish`, { method: 'POST' });
+        const ok = data.result && data.result.success;
+        await refreshShell(
+          ok ? 'Annonce retirée.' : 'Erreur lors du retrait.',
+          !ok
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function deleteProduct(productId) {
+      await apiRequest(`/api/products/${productId}`, { method: 'DELETE' });
+      await refreshShell('Produit supprimé.');
+    }
+
+    async function publishAllReady() {
+      const summary = await apiRequest('/api/products/publish-ready', { method: 'POST' });
+      await refreshShell(
+        `Lot terminé : ${summary.published_count} publié(s), ${summary.error_count} erreur(s), ${summary.skipped_count} ignoré(s).`,
+        summary.error_count > 0
+      );
+    }
+
+    async function uploadCsv(input) {
+      const file = input.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/import/csv', { method: 'POST', body: fd });
+      const data = await res.json();
+      await refreshShell(
+        `CSV importé : ${data.imported} ligne(s), ${data.created} nouvelle(s), ${data.auto_published} publiée(s) automatiquement.`
+      );
+    }
+
+    async function runProtectionNow() {
+      const res = await apiRequest('/api/protection/run', { method: 'POST' });
+      await refreshShell(
+        `Contrôle du stock effectué : ${res.protected_products} produit(s) protégé(s).`,
+        res.errors_count > 0
+      );
+    }
+
+    async function simulateOutOfStock(productId) {
+      const res = await apiRequest(`/api/products/${productId}/simulate-out-of-stock`, { method: 'POST' });
+      await refreshShell(
+        `Rupture simulée : ${res.protection.protected_products} produit(s) protégé(s).`
+      );
+    }
+
+    function openApiModal(channel = 'shopify') {
+      document.getElementById('api-modal').classList.remove('hidden');
+      switchApiTab(channel);
+    }
+
+    function closeApiModal() {
+      document.getElementById('api-modal').classList.add('hidden');
+    }
+
+    function switchApiTab(channel) {
+      ['shopify', 'woocommerce', 'ebay', 'amazon'].forEach((ch) => {
+        const form = document.getElementById(`api-form-${ch}`);
+        const btn = document.getElementById(`tab-btn-${ch}`);
+        if (form) form.classList.toggle('hidden', ch !== channel);
+        if (btn) {
+          btn.className = ch === channel ? 'chip active' : 'chip';
+        }
+      });
+    }
+
+    async function saveChannelKeys(event, channel) {
+      event.preventDefault();
+      const form = event.target;
+      const values = {};
+      for (const el of form.querySelectorAll('input[name]')) {
+        values[el.name] = el.value;
+      }
+      const res = await apiRequest(`/api/connections/${channel}`, {
+        method: 'POST',
+        body: JSON.stringify({ values, clear: false }),
+      });
+      closeApiModal();
+      await refreshShell(
+        `${channelLabel(channel)} : ${res.message}`,
+        !res.connected
+      );
+    }
+
+    async function clearChannelKeys(channel) {
+      await apiRequest(`/api/connections/${channel}`, {
+        method: 'POST',
+        body: JSON.stringify({ values: {}, clear: true }),
+      });
+      closeApiModal();
+      await refreshShell(`${channelLabel(channel)} : identifiants effacés.`, false);
+    }
+
+    function openNewProductModal() {
+      document.getElementById('new-product-modal').classList.remove('hidden');
+    }
+
+    function closeNewProductModal() {
+      document.getElementById('new-product-modal').classList.add('hidden');
+    }
+
+    async function createProduct(event) {
+      event.preventDefault();
+      const form = event.target;
+      const payload = {
+        sku: form.sku.value,
+        ean: form.ean.value,
+        title: form.title.value,
+        description: form.description.value,
+        category: form.category.value || 'Général',
+        image_url: form.image_url.value,
+        source_name: form.source_name.value || 'Direct',
+        source_url: form.source_url.value,
+        buy_price: parseFloat(form.buy_price.value || '0'),
+        shipping_cost: parseFloat(form.shipping_cost.value || '0'),
+        sell_price: parseFloat(form.sell_price.value || '0') || null,
+        stock: parseInt(form.stock.value || '0', 10),
+      };
+      try {
+        const res = await apiRequest('/api/products', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        closeNewProductModal();
+        await refreshShell(
+          res.auto_published > 0
+            ? 'Produit créé et publié automatiquement.'
+            : 'Produit ajouté au catalogue.'
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function openProductModal(productId) {
+      try {
+        const data = await apiRequest(`/api/products/${productId}`);
+        const p = data.product;
+        document.getElementById('detail-product-id').value = p.id;
+        document.getElementById('detail-header-title').textContent = p.title;
+        document.getElementById('detail-sku-badge').textContent = p.sku;
+        document.getElementById('detail-status-badge').textContent = p.status;
+        document.getElementById('detail-status-badge').className =
+          p.status === 'Publié'
+            ? 'badge badge-ok'
+            : p.status === 'Erreur API'
+            ? 'badge badge-err'
+            : 'badge';
+
+        document.getElementById('detail-title').value = p.title || '';
+        document.getElementById('detail-description').value = p.description || '';
+        document.getElementById('detail-ean').value = p.ean || '';
+        document.getElementById('detail-category').value = p.category || '';
+        document.getElementById('detail-image-url').value = p.image_url || '';
+        document.getElementById('detail-img-preview').src = p.image_url || '';
+        document.getElementById('detail-source-url').value = p.source_url || '';
+
+        const srcLink = document.getElementById('detail-source-link');
+        if (p.source_url && (p.source_url.startsWith('http://') || p.source_url.startsWith('https://'))) {
+          srcLink.href = p.source_url;
+          srcLink.classList.remove('hidden');
+        } else {
+          srcLink.classList.add('hidden');
+        }
+
+        document.getElementById('detail-buy-price').value = Number(p.buy_price || 0).toFixed(2);
+        document.getElementById('detail-shipping-cost').value = Number(p.shipping_cost || 0).toFixed(2);
+        document.getElementById('detail-other-fees').value = Number(p.other_fees || 0).toFixed(2);
+        document.getElementById('detail-sell-price').value = Number(p.sell_price || 0).toFixed(2);
+        document.getElementById('detail-stock').value = p.stock || 0;
+
+        document.getElementById('detail-total-cost').textContent = `${Number(p.total_cost || 0).toFixed(2)} €`;
+        document.getElementById('detail-net-profit').textContent = `${Number(p.net_profit || 0).toFixed(2)} €`;
+        document.getElementById('detail-net-margin').textContent = `${Number(p.net_margin_pct || 0).toFixed(1)} %`;
+
+        const linksContainer = document.getElementById('detail-live-links');
+        linksContainer.innerHTML = '';
+        const liveOffers = (p.offers || []).filter((o) => !o.is_dry_run && o.external_url && o.status === 'Publié');
+        if (liveOffers.length > 0) {
+          liveOffers.forEach((o) => {
+            const a = document.createElement('a');
+            a.href = o.external_url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.className = 'btn w-full justify-center';
+            a.textContent = `Voir sur ${channelLabel(o.channel)}`;
+            linksContainer.appendChild(a);
+          });
+        } else {
+          const note = document.createElement('div');
+          note.className = 'panel text-xs text-muted px-3 py-2.5';
+          note.textContent = 'Aucune annonce en ligne.';
+          linksContainer.appendChild(note);
+        }
+
+        const valContainer = document.getElementById('detail-validations');
+        valContainer.innerHTML = '';
+        Object.entries(data.validations || {}).forEach(([ch, v]) => {
+          const card = document.createElement('div');
+          card.className = v.is_valid
+            ? 'border border-line rounded px-3 py-2'
+            : 'alert-err px-3 py-2';
+          const header = document.createElement('div');
+          header.className = 'flex items-center justify-between text-xs';
+          const name = document.createElement('span');
+          name.className = 'font-medium';
+          name.textContent = channelLabel(ch);
+          const state = document.createElement('span');
+          state.className = v.configured ? 'text-ok' : 'text-muted';
+          state.textContent = v.configured ? 'API connectée' : 'Non configurée';
+          header.appendChild(name);
+          header.appendChild(state);
+          card.appendChild(header);
+
+          const msg = document.createElement('div');
+          msg.className = 'mt-1 text-xs ' + (v.is_valid ? 'text-muted' : '');
+          msg.textContent = v.is_valid ? 'Prêt pour publication' : (v.errors || []).join(' | ');
+          card.appendChild(msg);
+          valContainer.appendChild(card);
+        });
+
+        const pubBtn = document.getElementById('detail-publish-btn');
+        pubBtn.onclick = async () => {
+          await saveProductDetail(null, false);
+          closeProductModal();
+          await publishProduct(p.id);
+        };
+
+        const verifyBtn = document.getElementById('detail-verify-btn');
+        verifyBtn.onclick = async () => {
+          await verifyProductLive(p.id, true);
+        };
+
+        const logsContainer = document.getElementById('detail-logs');
+        logsContainer.innerHTML = '';
+        const prodLogs = data.logs || [];
+        if (prodLogs.length === 0) {
+          logsContainer.innerHTML = '<div class="text-xs text-muted">Aucun appel API enregistré.</div>';
+        } else {
+          prodLogs.forEach((lg) => {
+            const box = document.createElement('div');
+            box.className = 'panel p-2.5 text-xs space-y-1';
+            const top = document.createElement('div');
+            top.className = 'flex items-center justify-between gap-2';
+            const left = document.createElement('span');
+            left.className = lg.success ? 'text-ok font-medium' : 'text-danger font-medium';
+            left.textContent = `${lg.channel} · ${lg.action} (${lg.mode})`;
+            const right = document.createElement('span');
+            right.className = 'text-muted';
+            right.textContent = (lg.created_at || '').slice(0, 19).replace('T', ' ');
+            top.appendChild(left);
+            top.appendChild(right);
+            box.appendChild(top);
+            const msg = document.createElement('div');
+            msg.textContent = lg.message;
+            box.appendChild(msg);
+            if (lg.payload_preview) {
+              const det = document.createElement('details');
+              const sum = document.createElement('summary');
+              sum.className = 'cursor-pointer text-muted hover:text-ink';
+              sum.textContent = 'Voir la requête et la réponse HTTP';
+              det.appendChild(sum);
+              const pre = document.createElement('pre');
+              pre.className = 'mt-1.5 p-2 bg-white border border-line rounded overflow-x-auto mono text-[11px]';
+              pre.textContent = lg.payload_preview;
+              det.appendChild(pre);
+              box.appendChild(det);
+            }
+            logsContainer.appendChild(box);
+          });
+        }
+
+        document.getElementById('product-detail-modal').classList.remove('hidden');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    function closeProductModal() {
+      document.getElementById('product-detail-modal').classList.add('hidden');
+    }
+
+    async function saveProductDetail(event, closeAfter = true) {
+      if (event) event.preventDefault();
+      const id = document.getElementById('detail-product-id').value;
+      const payload = {
+        title: document.getElementById('detail-title').value,
+        description: document.getElementById('detail-description').value,
+        ean: document.getElementById('detail-ean').value,
+        category: document.getElementById('detail-category').value,
+        image_url: document.getElementById('detail-image-url').value,
+        source_url: document.getElementById('detail-source-url').value,
+        buy_price: parseFloat(document.getElementById('detail-buy-price').value || '0'),
+        shipping_cost: parseFloat(document.getElementById('detail-shipping-cost').value || '0'),
+        other_fees: parseFloat(document.getElementById('detail-other-fees').value || '0'),
+        sell_price: parseFloat(document.getElementById('detail-sell-price').value || '0'),
+        stock: parseInt(document.getElementById('detail-stock').value || '0', 10),
+      };
+      await apiRequest(`/api/products/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      if (closeAfter) {
+        closeProductModal();
+        await refreshShell('Fiche produit enregistrée.');
+      }
+    }
+
+    async function verifyProductLive(productId, reopenModal = false) {
+      try {
+        const res = await apiRequest(`/api/products/${productId}/verify`, { method: 'POST' });
+        const verified = (res.verification && res.verification.verified) || [];
+        if (verified.length === 0) {
+          showToast(
+            (res.verification && res.verification.message) ||
+              'Aucune annonce réelle à vérifier (publiez en mode publication réelle).',
+            true
+          );
+          return;
+        }
+        const okCount = verified.filter((v) => v.success).length;
+        await refreshShell(
+          `Vérification : ${okCount}/${verified.length} annonce(s) confirmée(s).`,
+          okCount < verified.length
+        );
+        if (reopenModal) {
+          await openProductModal(productId);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    function openJsonFeedModal() {
+      document.getElementById('json-feed-modal').classList.remove('hidden');
+    }
+
+    function closeJsonFeedModal() {
+      document.getElementById('json-feed-modal').classList.add('hidden');
+    }
+
+    async function importJsonFeed(event) {
+      event.preventDefault();
+      const form = event.target;
+      try {
+        const res = await apiRequest('/api/import/json-feed', {
+          method: 'POST',
+          body: JSON.stringify({
+            feed_url: form.feed_url.value,
+            bearer_token: form.bearer_token.value,
+          }),
+        });
+        closeJsonFeedModal();
+        await refreshShell(
+          `Flux JSON importé : ${res.imported} produit(s), ${res.created} nouveau(x), ${res.auto_published} publié(s) automatiquement.`
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+  </script>
+</body>
+</html>
