@@ -11,12 +11,13 @@
       theme: {
         extend: {
           colors: {
-            ink: '#1a1a1a',
-            muted: '#6b6b6b',
-            line: '#e2e2e2',
-            surface: '#f7f7f7',
-            danger: '#b42318',
-            ok: '#1a7f37',
+            ink: '#0f1b3d',
+            muted: '#5b6b8c',
+            line: '#dbe4f5',
+            surface: '#f3f7ff',
+            brand: '#0a5cff',
+            danger: '#d92d20',
+            ok: '#0a5cff',
           },
         },
       },
@@ -24,16 +25,20 @@
   </script>
   <style>
     :root {
-      --ink: #1a1a1a;
-      --muted: #6b6b6b;
-      --line: #e2e2e2;
-      --surface: #f7f7f7;
-      --danger: #b42318;
-      --danger-bg: #fdf3f2;
-      --danger-line: #f0c8c4;
-      --ok: #1a7f37;
-      --ok-bg: #edf7f0;
-      --ok-line: #bfe0c8;
+      --blue: #0a5cff;
+      --blue-dark: #0847c9;
+      --blue-soft: #eaf1ff;
+      --blue-line: #cfdffd;
+      --ink: #0f1b3d;
+      --muted: #5b6b8c;
+      --line: #dbe4f5;
+      --surface: #f3f7ff;
+      --danger: #d92d20;
+      --danger-bg: #fef3f2;
+      --danger-line: #fecdca;
+      --ok: #0a5cff;
+      --ok-bg: #eaf1ff;
+      --ok-line: #cfdffd;
     }
     html, body {
       background: #fff;
@@ -45,90 +50,109 @@
     }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     .tabular { font-variant-numeric: tabular-nums; }
-    .prose-limit { max-width: 60ch; }
+    .prose-limit { max-width: 62ch; }
 
-    .card { background: #fff; border: 1px solid var(--line); border-radius: 6px; }
-    .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; }
+    .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 
-    /* Boutons */
+    /* Boutons : arrondis (forme pilule) */
     .btn {
-      display: inline-flex; align-items: center; gap: .5rem;
-      padding: .45rem .85rem; font-size: 13px; font-weight: 500;
-      border: 1px solid var(--line); border-radius: 4px;
-      background: #fff; color: var(--ink); cursor: pointer; white-space: nowrap;
-      transition: background-color 120ms linear, border-color 120ms linear;
+      display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+      padding: .5rem 1.1rem; font-size: 13px; font-weight: 600;
+      border: 1.5px solid var(--blue-line); border-radius: 999px;
+      background: #fff; color: var(--blue); cursor: pointer; white-space: nowrap;
+      transition: background-color 120ms linear, border-color 120ms linear, color 120ms linear;
     }
-    .btn:hover { background: #f1f1f1; border-color: #cfcfcf; }
-    .btn-sm { padding: .28rem .6rem; font-size: 12px; }
-    .btn-primary { background: var(--ink); border-color: var(--ink); color: #fff; }
-    .btn-primary:hover { background: #000; border-color: #000; }
+    .btn:hover { background: var(--blue-soft); border-color: var(--blue); }
+    .btn:disabled { opacity: .6; cursor: wait; }
+    .btn-sm { padding: .3rem .8rem; font-size: 12px; }
+    .btn-primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .btn-primary:hover { background: var(--blue-dark); border-color: var(--blue-dark); }
     .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
-    .btn-danger:hover { background: #912018; border-color: #912018; }
-    .btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
-    .btn-ghost:hover { background: #f1f1f1; border-color: transparent; color: var(--ink); }
-    .btn-del:hover { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
-    .count {
-      padding: 0 .4rem; border-radius: 3px; font-variant-numeric: tabular-nums;
-      background: rgba(255, 255, 255, .2);
-    }
+    .btn-danger:hover { background: #b42318; border-color: #b42318; }
+    .btn-ghost { border-color: transparent; background: transparent; color: var(--muted); font-weight: 500; }
+    .btn-ghost:hover { background: var(--blue-soft); border-color: transparent; color: var(--blue); }
+    .btn-del:hover { background: var(--danger-bg); color: var(--danger); }
+    .count { padding: 0 .5rem; border-radius: 999px; font-variant-numeric: tabular-nums; background: rgba(255, 255, 255, .25); }
+
+    /* En-tête bleu vif */
+    .hdr { background: var(--blue); color: #fff; }
+    .hdr .btn { background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .4); color: #fff; }
+    .hdr .btn:hover { background: rgba(255, 255, 255, .26); border-color: #fff; }
+    .hdr .btn-ghost { background: transparent; border-color: transparent; }
+    .hdr .btn-primary { background: #fff; border-color: #fff; color: var(--blue); }
+    .hdr .btn-primary:hover { background: var(--blue-soft); }
+    .hdr .count { background: var(--blue); color: #fff; }
+    .hdr .dot { background: rgba(255, 255, 255, .45); }
+    .hdr .dot-ok { background: #fff; }
+    .hdr .dot-err { background: #ff9a90; }
 
     /* Filtres */
     .chip {
-      padding: .3rem .7rem; font-size: 13px; color: var(--muted);
-      border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer;
+      padding: .35rem .9rem; font-size: 13px; font-weight: 500; color: var(--muted);
+      border: 1.5px solid var(--line); border-radius: 999px; background: #fff; cursor: pointer;
     }
-    .chip:hover { background: #f1f1f1; color: var(--ink); }
-    .chip.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+    .chip:hover { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-line); }
+    .chip.active { background: var(--blue); border-color: var(--blue); color: #fff; }
 
     /* Champs */
     .field {
       width: 100%; background: #fff; color: var(--ink);
-      border: 1px solid var(--line); border-radius: 4px;
-      padding: .45rem .65rem; font-size: 13px;
+      border: 1.5px solid var(--line); border-radius: 10px;
+      padding: .5rem .75rem; font-size: 13px;
     }
-    .field::placeholder { color: #9a9a9a; }
-    .field:focus, .inline-edit:focus { outline: none; border-color: var(--ink); }
-    .label { display: block; font-size: 12px; color: var(--muted); margin-bottom: .25rem; }
+    .field::placeholder { color: #94a3c4; }
+    .field:focus, .inline-edit:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(10, 92, 255, .15); }
+    .label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: .25rem; }
     .inline-edit {
       width: 100%; background: transparent; color: var(--ink);
-      border: 1px solid transparent; border-radius: 4px; padding: .2rem .35rem; font-size: 14px;
+      border: 1.5px solid transparent; border-radius: 8px; padding: .2rem .4rem; font-size: 14px;
     }
     .inline-edit:hover { border-color: var(--line); }
     .inline-edit:focus { background: #fff; }
     .inline-edit-warn { border-color: var(--danger-line); background: var(--danger-bg); }
-    input[type="checkbox"] { accent-color: var(--ink); }
+    input[type="checkbox"] { accent-color: var(--blue); }
 
     /* Pastilles et badges */
-    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #c4c4c4; }
-    .dot-ok { background: var(--ok); }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #c3cde3; }
+    .dot-ok { background: var(--blue); }
     .dot-err { background: var(--danger); }
     .badge {
-      display: inline-block; padding: .08rem .5rem; font-size: 12px;
-      border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: #444;
+      display: inline-block; padding: .1rem .65rem; font-size: 12px; font-weight: 500;
+      border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted);
     }
-    .badge-ok { background: var(--ok-bg); border-color: var(--ok-line); color: #14532d; }
-    .badge-err { background: var(--danger-bg); border-color: var(--danger-line); color: #912018; }
+    .badge-ok { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .badge-err { background: var(--danger-bg); border-color: var(--danger-line); color: #b42318; }
 
-    .alert-err {
-      background: var(--danger-bg); border: 1px solid var(--danger-line);
-      border-radius: 4px; color: #912018;
-    }
+    .alert-err { background: var(--danger-bg); border: 1px solid var(--danger-line); border-radius: 10px; color: #b42318; }
     .noimg {
       display: flex; align-items: center; justify-content: center; text-align: center;
       width: 48px; height: 48px; font-size: 10px; line-height: 1.1; color: var(--danger);
-      background: var(--danger-bg); border: 1px solid var(--danger-line); border-radius: 4px;
+      background: var(--danger-bg); border: 1px solid var(--danger-line); border-radius: 10px;
     }
 
-    .toast { border: 1px solid; padding: .6rem 1rem; font-size: 13px; border-radius: 4px; }
-    .toast-ok { background: var(--ok-bg); border-color: var(--ok-line); color: #14532d; }
-    .toast-err { background: var(--danger-bg); border-color: var(--danger-line); color: #912018; }
+    .toast { border: 1.5px solid; padding: .7rem 1.1rem; font-size: 13px; font-weight: 500; border-radius: 12px; }
+    .toast-ok { background: var(--blue-soft); border-color: var(--blue-line); color: var(--blue-dark); }
+    .toast-err { background: var(--danger-bg); border-color: var(--danger-line); color: #b42318; }
 
-    .link { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
-    .link:hover { color: #000; background: #f1f1f1; }
+    .link { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+    .link:hover { color: var(--blue-dark); }
 
-    .product-row:hover { background: #fafafa; }
-    .modal-backdrop { background: rgba(0, 0, 0, .4); }
-    .modal-box { background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, .15); }
+    .product-row:hover { background: var(--surface); }
+    .modal-backdrop { background: rgba(15, 27, 61, .45); }
+    .modal-box { background: #fff; border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 20px 50px rgba(15, 27, 61, .25); }
+
+    /* Guide */
+    .step-num {
+      display: inline-flex; align-items: center; justify-content: center; flex: none;
+      width: 28px; height: 28px; border-radius: 50%; font-weight: 700; font-size: 13px;
+      background: var(--blue); color: #fff;
+    }
+    .step-num.done { background: #fff; color: var(--blue); border: 2px solid var(--blue); }
+    details.guide > summary { list-style: none; cursor: pointer; }
+    details.guide > summary::-webkit-details-marker { display: none; }
+    details.guide[open] .chev { transform: rotate(180deg); }
+    .chev { transition: transform 150ms; }
   </style>
 </head>
 <body class="min-h-screen">
@@ -136,9 +160,9 @@
     {% set channel_labels = {'shopify': 'Shopify', 'woocommerce': 'WooCommerce', 'ebay': 'eBay', 'amazon': 'Amazon'} %}
 
     <!-- En-tête -->
-    <header class="sticky top-0 z-30 bg-white border-b border-line">
+    <header class="hdr sticky top-0 z-30">
       <div class="max-w-[1400px] mx-auto px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-        <span class="text-lg font-semibold">OmniMargin Publisher</span>
+        <span class="text-lg font-bold tracking-tight">OmniMargin Publisher</span>
 
         <!-- État des connexions API -->
         <div class="hidden xl:flex items-center gap-1">
@@ -170,6 +194,7 @@
             <span>Publier les produits prêts</span>
             <span class="count">{{ stats.ready }}</span>
           </button>
+          <button type="button" onclick="openGuide()" class="btn">Aide</button>
           <button
             type="button"
             onclick="openApiModal('shopify')"
@@ -187,7 +212,7 @@
       </div>
 
       <!-- Bandeau d'état -->
-      <div class="border-t border-line bg-surface px-6 py-2">
+      <div class="bg-surface border-b border-line px-6 py-2">
         <div class="max-w-[1400px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-muted">
           <div class="flex items-center gap-2">
             <span class="text-ink font-medium">Publication réelle.</span>
@@ -217,6 +242,128 @@
     <main class="max-w-[1400px] mx-auto px-6 py-8 space-y-8">
       <!-- Notification -->
       <div id="toast-banner" class="hidden"></div>
+
+      <!-- Pour démarrer + guide d'utilisation -->
+      {% set any_channel = (connections.values() | selectattr('connected') | list | length) > 0 %}
+      {% set any_source = (suppliers | selectattr('configured') | list | length) > 0 %}
+      <section class="card overflow-hidden">
+        <div class="bg-surface border-b border-line px-6 py-5">
+          <h2 class="text-base font-bold">Pour démarrer</h2>
+          <p class="text-sm text-muted mt-1">Quatre étapes, dans l'ordre. Les cercles se remplissent tout seuls quand c'est fait.</p>
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 mt-4">
+            <div class="card p-4 flex gap-3">
+              <span class="step-num {{ 'done' if any_channel else '' }}">{{ '✓' if any_channel else '1' }}</span>
+              <div class="min-w-0">
+                <div class="font-semibold">Connectez une boutique</div>
+                <p class="text-xs text-muted mt-0.5">Shopify, WooCommerce, eBay ou Amazon : collez vos clés API.</p>
+                <button type="button" onclick="openApiModal('shopify')" class="btn btn-sm mt-2">Clés API</button>
+              </div>
+            </div>
+            <div class="card p-4 flex gap-3">
+              <span class="step-num {{ 'done' if any_source else '' }}">{{ '✓' if any_source else '2' }}</span>
+              <div class="min-w-0">
+                <div class="font-semibold">Ajoutez une source de produits</div>
+                <p class="text-xs text-muted mt-0.5">BigBuy, CJ Dropshipping, flux JSON ou CSV en ligne.</p>
+                <button type="button" onclick="openSuppliersModal('{{ suppliers[0].key }}')" class="btn btn-sm mt-2">Sources de produits</button>
+              </div>
+            </div>
+            <div class="card p-4 flex gap-3">
+              <span class="step-num {{ 'done' if stats.total > 0 else '' }}">{{ '✓' if stats.total > 0 else '3' }}</span>
+              <div class="min-w-0">
+                <div class="font-semibold">Récupérez les produits</div>
+                <p class="text-xs text-muted mt-0.5">Automatique toutes les 30 minutes, ou tout de suite avec le bouton.</p>
+                <button type="button" onclick="syncSuppliersNow()" class="btn btn-sm btn-primary mt-2">Synchroniser maintenant</button>
+              </div>
+            </div>
+            <div class="card p-4 flex gap-3">
+              <span class="step-num {{ 'done' if stats.published > 0 else '' }}">{{ '✓' if stats.published > 0 else '4' }}</span>
+              <div class="min-w-0">
+                <div class="font-semibold">Publiez</div>
+                <p class="text-xs text-muted mt-0.5">Un produit à la fois (« Publier ») ou tous les produits prêts d'un coup.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <details id="guide" class="guide" {{ 'open' if stats.total == 0 else '' }} ontoggle="guideOpen = this.open">
+          <summary class="px-6 py-4 flex items-center justify-between gap-4">
+            <span class="font-semibold">Comment ça marche et comment l'utiliser</span>
+            <svg class="chev w-4 h-4 text-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"></path></svg>
+          </summary>
+          <div class="px-6 pb-6 pt-1 grid grid-cols-1 lg:grid-cols-2 gap-8 text-sm leading-relaxed">
+            <div class="space-y-5">
+              <div>
+                <h3 class="font-bold text-brand">À quoi sert ce site</h3>
+                <p class="mt-1 text-muted">
+                  Il récupère des produits chez vos fournisseurs, calcule ce que chaque vente vous rapporte réellement
+                  (prix de vente moins achat, port, frais et commission de la plateforme), puis les publie sur vos boutiques et
+                  marketplaces. Il surveille aussi les stocks pour retirer une annonce dont le produit n'est plus disponible.
+                </p>
+                <p class="mt-2"><strong>Important :</strong> tout est réel. « Publier » crée vraiment l'annonce sur votre boutique.</p>
+              </div>
+              <div>
+                <h3 class="font-bold text-brand">Utilisation pas à pas</h3>
+                <ol class="mt-1 space-y-2 list-decimal pl-5">
+                  <li><strong>Clés API</strong> (en haut à droite) : une fenêtre par plateforme. Collez vos clés puis « Enregistrer et tester ». Un point <span class="badge badge-ok">bleu</span> dans l'en-tête veut dire « connecté », un point rouge « problème » (survolez-le pour lire la raison).</li>
+                  <li><strong>Sources de produits</strong> : renseignez la clé de votre fournisseur. Vous pouvez aussi importer un fichier avec « Importer un CSV », ou ajouter un produit à la main.</li>
+                  <li><strong>Synchroniser</strong> : les produits arrivent en « Brouillon ». Rien n'est publié tant que vous ne le décidez pas (sauf si l'auto-publication est active).</li>
+                  <li><strong>Vérifiez</strong> chaque ligne : le prix de vente (modifiable directement), le profit net, l'EAN et les canaux cochés.</li>
+                  <li><strong>Publiez</strong> avec « Publier » sur une ligne, ou « Publier les produits prêts » en haut pour tout envoyer d'un coup.</li>
+                </ol>
+              </div>
+              <div>
+                <h3 class="font-bold text-brand">Publication automatique</h3>
+                <p class="mt-1 text-muted">
+                  Dans « Règles de diffusion automatique », cochez la publication automatique : tout produit dont la marge nette
+                  dépasse la marge minimale et dont l'EAN est valide est publié seul sur les canaux par défaut. Elle est
+                  désactivée au départ. Activez-la seulement quand vos réglages vous conviennent.
+                </p>
+              </div>
+            </div>
+
+            <div class="space-y-5">
+              <div>
+                <h3 class="font-bold text-brand">Lire le tableau</h3>
+                <ul class="mt-1 space-y-1.5 text-muted">
+                  <li><strong class="text-ink">Coût</strong> : achat + port et frais.</li>
+                  <li><strong class="text-ink">Prix de vente</strong> : calculé d'après la marge cible pour un nouveau produit. Vous pouvez le modifier directement dans la case.</li>
+                  <li><strong class="text-ink">Profit net</strong> : ce qu'il vous reste après tous les coûts et la commission. Il est bleu quand la marge dépasse votre minimum, rouge s'il est négatif.</li>
+                  <li><strong class="text-ink">EAN</strong> : le code-barres. Il est obligatoire pour Amazon et eBay. Un champ rouge veut dire « manquant ».</li>
+                  <li><strong class="text-ink">Canaux</strong> : cochez où publier. La pastille indique l'état sur chaque canal.</li>
+                </ul>
+              </div>
+              <div>
+                <h3 class="font-bold text-brand">Les statuts</h3>
+                <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div class="panel px-3 py-2"><span class="badge">Brouillon</span> <span class="text-muted">importé, pas encore en ligne</span></div>
+                  <div class="panel px-3 py-2"><span class="badge badge-ok">Publié</span> <span class="text-muted">annonce en ligne</span></div>
+                  <div class="panel px-3 py-2"><span class="badge badge-err">Erreur API</span> <span class="text-muted">refusé : lisez le message sur la ligne</span></div>
+                  <div class="panel px-3 py-2"><span class="badge">En pause</span> <span class="text-muted">retiré suite à une rupture</span></div>
+                </div>
+              </div>
+              <div>
+                <h3 class="font-bold text-brand">Les réglages de marge</h3>
+                <ul class="mt-1 space-y-1.5 text-muted">
+                  <li><strong class="text-ink">Marge minimale</strong> : sous ce seuil, un produit n'est pas considéré « prêt ».</li>
+                  <li><strong class="text-ink">Marge cible</strong> : sert à calculer le prix de vente d'un nouveau produit.</li>
+                  <li><strong class="text-ink">Commission</strong> : le pourcentage prélevé par la plateforme.</li>
+                </ul>
+              </div>
+              <div>
+                <h3 class="font-bold text-brand">Protection rupture</h3>
+                <p class="mt-1 text-muted">
+                  Si le stock fournisseur tombe à zéro, l'annonce est automatiquement dépubliée (ou mise à stock 0, selon
+                  votre choix) pour éviter de vendre ce que vous ne pouvez pas livrer. Le bouton « Vérifier » lance le contrôle tout de suite.
+                </p>
+              </div>
+              <div class="panel px-4 py-3">
+                <strong>Un souci ?</strong> Le « Journal API et protection », en bas de page, garde chaque échange avec les
+                plateformes. Ouvrez « Voir la requête et la réponse HTTP » pour lire l'explication exacte du refus.
+              </div>
+            </div>
+          </div>
+        </details>
+      </section>
 
       <!-- Titre et ajout de produits -->
       <section class="flex flex-wrap items-start justify-between gap-6">
@@ -417,7 +564,7 @@
               {% if not products %}
               <tr>
                 <td colspan="9" class="py-14 text-center text-sm text-muted">
-                  Aucun produit en base. Importez un CSV ou ajoutez un produit.
+                  Aucun produit pour l'instant. Ajoutez une source de produits puis cliquez sur « Synchroniser maintenant », ou importez un CSV.
                 </td>
               </tr>
               {% endif %}
@@ -1042,6 +1189,15 @@
 
   <script>
     let activeStatusFilter = 'all';
+    let guideOpen = null;
+
+    function openGuide() {
+      const g = document.getElementById('guide');
+      if (!g) return;
+      g.open = true;
+      guideOpen = true;
+      g.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
 
     const CHANNEL_LABELS = {
       shopify: 'Shopify',
@@ -1078,6 +1234,8 @@
         swap: 'outerHTML'
       });
       applyTableFilters();
+      const g = document.getElementById('guide');
+      if (g && guideOpen !== null) g.open = guideOpen;
       if (toastMsg) {
         showToast(toastMsg, isError);
       }
