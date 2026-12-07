@@ -1,0 +1,12 @@
+# Données locales et secrets : ne jamais publier
+.env
+*.db
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

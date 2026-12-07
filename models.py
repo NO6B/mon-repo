@@ -39,7 +39,8 @@ class AppSettings(Base):
     __tablename__ = "app_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    dry_run: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Colonne historique conservée pour compatibilité avec d'anciennes bases : non utilisée (publication toujours réelle).
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     auto_publish: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     min_margin_pct: Mapped[float] = mapped_column(Float, default=20.0, nullable=False)
     target_margin_pct: Mapped[float] = mapped_column(Float, default=32.0, nullable=False)
@@ -190,7 +191,8 @@ class ChannelOffer(Base):
     published_price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     published_stock: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default=STATUS_DRAFT, nullable=False)
-    is_dry_run: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Colonne historique conservée pour compatibilité : toujours False.
+    is_dry_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
     last_synced_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -210,7 +212,7 @@ class PublishLog(Base):
     )
     channel: Mapped[str] = mapped_column(String(32), default="system", nullable=False)
     action: Mapped[str] = mapped_column(String(48), nullable=False)
-    mode: Mapped[str] = mapped_column(String(16), default="dry_run", nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), default="live", nullable=False)
     success: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     payload_preview: Mapped[str] = mapped_column(Text, default="", nullable=False)

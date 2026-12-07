@@ -1,8 +1,7 @@
-"""Tests complets pour publishers, moteur de marge, auto-publication et API FastAPI."""
+"""Tests : publishers (HTTP simulé au niveau transport), fournisseurs, synchronisation et API FastAPI."""
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -19,13 +18,14 @@ if str(ROOT_DIR) not in sys.path:
 def isolated_db(tmp_path, monkeypatch):
     db_file = tmp_path / "test_publisher.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
-    monkeypatch.setenv("DEFAULT_DRY_RUN", "true")
-    # Recharger database/models/main pour pointer sur la DB isolee
+    monkeypatch.setenv("SYNC_ON_START", "false")
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
     import importlib
+
     import database
-    import models
     import engine
     import main
+    import models
 
     importlib.reload(database)
     importlib.reload(models)
@@ -34,12 +34,23 @@ def isolated_db(tmp_path, monkeypatch):
     yield main
 
 
+def _mock_transport(monkeypatch, handler):
+    transport = httpx.MockTransport(handler)
+    real = httpx.AsyncClient
+
+    def patched(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", patched)
+
+
 def test_gtin_validation():
     from publishers import is_valid_gtin
 
     assert is_valid_gtin("4006381333931") is True
     assert is_valid_gtin("3666154123452") is True
-    assert is_valid_gtin("4006381333932") is False  # Mauvaise cle de controle
+    assert is_valid_gtin("4006381333932") is False
     assert is_valid_gtin("12345") is False
     assert is_valid_gtin("") is False
 
@@ -49,52 +60,38 @@ def test_prepublication_validation_rules():
     from publishers import MarketplaceApiPublisher, ShopifyPublisher
 
     valid_prod = Product(
-        sku="TEST-1",
-        ean="4006381333931",
-        title="Casque Audio Test",
-        image_url="https://example.com/img.jpg",
-        total_cost=20.0,
-        sell_price=50.0,
-        net_profit=23.0,
-        stock=10,
+        sku="TEST-1", ean="4006381333931", title="Casque Audio Test",
+        image_url="https://example.com/img.jpg", total_cost=20.0, sell_price=50.0, net_profit=23.0, stock=10,
     )
-
-    ebay_pub = MarketplaceApiPublisher(marketplace="ebay", dry_run=True)
-    shopify_pub = ShopifyPublisher(dry_run=True)
-
+    ebay_pub = MarketplaceApiPublisher(marketplace="ebay")
+    shopify_pub = ShopifyPublisher()
     assert ebay_pub.validate_product(valid_prod).is_valid is True
     assert shopify_pub.validate_product(valid_prod).is_valid is True
 
-    # Sans EAN : OK pour Shopify, bloque pour eBay/Amazon
     no_ean = Product(
-        sku="TEST-2",
-        ean="",
-        title="Produit sans EAN",
-        image_url="https://example.com/img.jpg",
-        total_cost=10.0,
-        sell_price=30.0,
-        net_profit=15.0,
-        stock=5,
+        sku="TEST-2", ean="", title="Produit sans EAN",
+        image_url="https://example.com/img.jpg", total_cost=10.0, sell_price=30.0, net_profit=15.0, stock=5,
     )
     assert shopify_pub.validate_product(no_ean).is_valid is True
     res_ebay = ebay_pub.validate_product(no_ean)
     assert res_ebay.is_valid is False
     assert "EAN/UPC" in res_ebay.error_summary
 
-    # Stock nul et prix non rentable
     bad_prod = Product(
-        sku="TEST-3",
-        ean="4006381333931",
-        title="X",
-        image_url="ftp://invalid",
-        total_cost=30.0,
-        sell_price=25.0,
-        net_profit=-8.0,
-        stock=0,
+        sku="TEST-3", ean="4006381333931", title="X", image_url="ftp://invalid",
+        total_cost=30.0, sell_price=25.0, net_profit=-8.0, stock=0,
     )
     res_bad = ebay_pub.validate_product(bad_prod)
     assert res_bad.is_valid is False
     assert len(res_bad.errors) == 4
+
+
+def test_no_simulation_left_in_code():
+    """Aucun mode simulation : ni dans le code, ni dans l'interface, ni dans l'API."""
+    for name in ("publishers.py", "engine.py", "main.py", "suppliers.py", "connectors.py", "templates/index.html"):
+        text = (ROOT_DIR / name).read_text(encoding="utf-8").lower()
+        assert "simulation" not in text, name
+        assert "[sim" not in text and "sim-" not in text, name
 
 
 @pytest.mark.asyncio
@@ -102,42 +99,26 @@ async def test_live_publishers_with_mocked_http(monkeypatch):
     from models import ChannelOffer, Product
     from publishers import MarketplaceApiPublisher, ShopifyPublisher, WooCommercePublisher
 
-    calls: list[tuple[str, str]] = []
-
     def handler(request: httpx.Request) -> httpx.Response:
-        calls.append((request.method, str(request.url)))
         url = str(request.url)
-
         if "myshopify.com/admin/api/2024-10/products/998877.json" in url and request.method == "GET":
-            return httpx.Response(
-                200,
-                json={"product": {"id": 998877, "handle": "test-prod", "status": "active"}},
-            )
+            return httpx.Response(200, json={"product": {"id": 998877, "handle": "test-prod", "status": "active"}})
+        if "myshopify.com/admin/api/2024-10/products/998877.json" in url:
+            return httpx.Response(200, json={"product": {"id": 998877, "handle": "test-prod"}})
+        if "myshopify.com/admin/api/2024-10/variants/1122.json" in url:
+            return httpx.Response(200, json={"variant": {"id": 1122}})
         if "myshopify.com/admin/api/2024-10/products.json" in url:
-            return httpx.Response(
-                201,
-                json={
-                    "product": {
-                        "id": 998877,
-                        "handle": "test-prod",
-                        "variants": [{"id": 1122, "inventory_item_id": 3344}],
-                    }
-                },
-            )
+            return httpx.Response(201, json={"product": {"id": 998877, "handle": "test-prod", "variants": [{"id": 1122, "inventory_item_id": 3344}]}})
         if "myshopify.com/admin/api/2024-10/locations.json" in url:
             return httpx.Response(200, json={"locations": [{"id": 5566}]})
         if "myshopify.com/admin/api/2024-10/inventory_levels/set.json" in url:
             return httpx.Response(200, json={"inventory_level": {"available": 15}})
         if "wp-json/wc/v3/products/4455" in url and request.method == "GET":
-            return httpx.Response(
-                200,
-                json={"id": 4455, "status": "publish", "permalink": "https://woo.test/product/test"},
-            )
+            return httpx.Response(200, json={"id": 4455, "status": "publish", "permalink": "https://woo.test/product/test"})
+        if "wp-json/wc/v3/products/4455" in url:
+            return httpx.Response(200, json={"id": 4455, "permalink": "https://woo.test/product/test"})
         if "wp-json/wc/v3/products" in url:
-            return httpx.Response(
-                201,
-                json={"id": 4455, "permalink": "https://woo.test/product/test"},
-            )
+            return httpx.Response(201, json={"id": 4455, "permalink": "https://woo.test/product/test"})
         if "ebay.com/identity/v1/oauth2/token" in url:
             return httpx.Response(200, json={"access_token": "ebay-tok-123", "expires_in": 7200})
         if "/sell/account/v1/payment_policy" in url:
@@ -148,219 +129,269 @@ async def test_live_publishers_with_mocked_http(monkeypatch):
             return httpx.Response(200, json={"fulfillmentPolicies": [{"fulfillmentPolicyId": "FP-1"}]})
         if "/commerce/taxonomy/v1/category_tree/" in url:
             return httpx.Response(200, json={"categorySuggestions": [{"category": {"categoryId": "15032"}}]})
+        if "/sell/inventory/v1/bulk_update_price_quantity" in url:
+            return httpx.Response(200, json={"responses": [{"statusCode": 200}]})
         if "/sell/inventory/v1/inventory_item/" in url:
             return httpx.Response(204)
-        if "/sell/inventory/v1/offer" in url and request.method == "POST" and url.endswith("/offer"):
-            return httpx.Response(201, json={"offerId": "OFFER-777"})
         if "/sell/inventory/v1/offer/OFFER-777/publish" in url:
             return httpx.Response(200, json={"listingId": "LST-888"})
+        if "/sell/inventory/v1/offer/OFFER-777/withdraw" in url:
+            return httpx.Response(200, json={})
         if "/sell/inventory/v1/offer/OFFER-777" in url and request.method == "GET":
             return httpx.Response(200, json={"offerId": "OFFER-777", "status": "PUBLISHED", "listing": {"listingId": "LST-888"}})
+        if "/sell/inventory/v1/offer" in url and request.method == "POST":
+            return httpx.Response(201, json={"offerId": "OFFER-777"})
         if "api.amazon.com/auth/o2/token" in url:
             return httpx.Response(200, json={"access_token": "amz-tok-999", "expires_in": 3600})
-        if "/listings/2021-08-01/items/" in url and request.method == "PUT":
-            return httpx.Response(200, json={"sku": "SKU-LIVE-1", "status": "ACCEPTED", "submissionId": "SUB-1"})
         if "/listings/2021-08-01/items/" in url and request.method == "GET":
             return httpx.Response(200, json={"summaries": [{"asin": "B0TESTASIN1"}]})
-        return httpx.Response(404, json={"message": "Unhandled mock URL"})
+        if "/listings/2021-08-01/items/" in url:
+            return httpx.Response(200, json={"sku": "SKU-LIVE-1", "status": "ACCEPTED", "submissionId": "SUB-1"})
+        return httpx.Response(404, json={"message": f"Unhandled mock URL {request.method} {url}"})
 
-    transport = httpx.MockTransport(handler)
-    real_async_client = httpx.AsyncClient
-
-    def patched_async_client(*args, **kwargs):
-        kwargs["transport"] = transport
-        return real_async_client(*args, **kwargs)
-
-    monkeypatch.setattr(httpx, "AsyncClient", patched_async_client)
+    _mock_transport(monkeypatch, handler)
 
     prod = Product(
-        sku="SKU-LIVE-1",
-        ean="4006381333931",
-        title="Produit Live Multi-Canaux",
-        description="Description complete",
-        image_url="https://example.com/p.jpg",
-        total_cost=15.0,
-        sell_price=49.90,
-        net_profit=25.0,
-        stock=15,
+        sku="SKU-LIVE-1", ean="4006381333931", title="Produit Live Multi-Canaux", description="Description complete",
+        image_url="https://example.com/p.jpg", total_cost=15.0, sell_price=49.90, net_profit=25.0, stock=15,
     )
 
-    # Shopify
-    shp = ShopifyPublisher(store_domain="demo.myshopify.com", access_token="shpat_xxx", dry_run=False)
+    shp = ShopifyPublisher(store_domain="demo.myshopify.com", access_token="shpat_xxx")
     r_shp = await shp.publish_listing(prod)
-    assert r_shp.success is True
-    assert r_shp.external_listing_id == "998877"
+    assert r_shp.success is True and r_shp.external_listing_id == "998877"
 
-    # WooCommerce
-    woo = WooCommercePublisher(
-        site_url="https://woo.test",
-        consumer_key="ck_123",
-        consumer_secret="cs_456",
-        dry_run=False,
-    )
+    woo = WooCommercePublisher(site_url="https://woo.test", consumer_key="ck_123", consumer_secret="cs_456")
     r_woo = await woo.publish_listing(prod)
-    assert r_woo.success is True
-    assert r_woo.external_listing_id == "4455"
+    assert r_woo.success is True and r_woo.external_listing_id == "4455"
 
-    # eBay Inventory API (OAuth2 + 3 etapes)
     ebay = MarketplaceApiPublisher(
         marketplace="ebay",
-        dry_run=False,
-        config_overrides={
-            "EBAY_CLIENT_ID": "cid",
-            "EBAY_CLIENT_SECRET": "csec",
-            "EBAY_REFRESH_TOKEN": "ref",
-        },
+        config_overrides={"EBAY_ENV": "sandbox", "EBAY_CLIENT_ID": "cid", "EBAY_CLIENT_SECRET": "csec", "EBAY_REFRESH_TOKEN": "ref"},
     )
     r_ebay = await ebay.publish_listing(prod)
-    assert r_ebay.success is True
-    assert r_ebay.external_listing_id == "OFFER-777"
+    assert r_ebay.success is True and r_ebay.external_listing_id == "OFFER-777"
 
-    # Amazon SP-API (LWA OAuth2 + Listings Items API)
     amz = MarketplaceApiPublisher(
         marketplace="amazon",
-        dry_run=False,
         config_overrides={
-            "AMAZON_SELLER_ID": "SELLER123",
-            "AMAZON_LWA_CLIENT_ID": "acid",
-            "AMAZON_LWA_CLIENT_SECRET": "asec",
-            "AMAZON_LWA_REFRESH_TOKEN": "aref",
+            "AMAZON_SANDBOX": "false", "AMAZON_SELLER_ID": "SELLER123", "AMAZON_LWA_CLIENT_ID": "acid",
+            "AMAZON_LWA_CLIENT_SECRET": "asec", "AMAZON_LWA_REFRESH_TOKEN": "aref",
         },
     )
     r_amz = await amz.publish_listing(prod)
-    assert r_amz.success is True
-    assert r_amz.external_listing_id == "SUB-1"
+    assert r_amz.success is True and r_amz.external_listing_id == "SUB-1"
     assert r_amz.external_url == "https://www.amazon.fr/dp/B0TESTASIN1"
     assert r_shp.external_url == "https://demo.myshopify.com/products/test-prod"
     assert r_woo.external_url == "https://woo.test/product/test"
-    assert r_ebay.external_url == "https://www.sandbox.ebay.com/itm/LST-888"
 
-    # Test verify_listing en direct pour les 4 canaux
-    for pub, ext_id, expected_url in [
-        (shp, "998877", "https://demo.myshopify.com/products/test-prod"),
-        (woo, "4455", "https://woo.test/product/test"),
-        (ebay, "OFFER-777", "https://www.sandbox.ebay.com/itm/LST-888"),
-        (amz, "SUB-1", "https://www.amazon.fr/dp/B0TESTASIN1"),
+    for pub, ext_inv, ext_id in [
+        (shp, "1122:3344", "998877"), (woo, "", "4455"), (ebay, "", "OFFER-777"), (amz, "", "SUB-1"),
     ]:
-        offer = ChannelOffer(product=prod, channel=pub.channel_name, external_listing_id=ext_id, is_dry_run=False)
+        offer = ChannelOffer(product=prod, channel=pub.channel_name, external_listing_id=ext_id, external_inventory_id=ext_inv)
         ver = await pub.verify_listing(offer)
-        assert ver.success is True
-        assert ver.external_url == expected_url
-
-    # Test update_stock_price & unpublish_listing en mode dry_run pour chaque connecteur
-    for pub, ext_id in [(shp, "998877"), (woo, "4455"), (ebay, "OFFER-777"), (amz, "SUB-1")]:
-        pub.dry_run = True
-        offer = ChannelOffer(product=prod, channel=pub.channel_name, external_listing_id=ext_id)
+        assert ver.success is True, ver.message
         up = await pub.update_stock_price(offer)
-        assert up.success is True
+        assert up.success is True, up.message
         unp = await pub.unpublish_listing(offer)
-        assert unp.success is True
+        assert unp.success is True, unp.message
 
 
-def test_end_to_end_dashboard_and_workflows(isolated_db):
+@pytest.mark.asyncio
+async def test_unpublish_without_remote_id_does_nothing_remote(monkeypatch):
+    from models import ChannelOffer, Product
+    from publishers import ShopifyPublisher
+
+    def handler(request):  # aucun appel réseau ne doit partir
+        raise AssertionError("appel réseau inattendu")
+
+    _mock_transport(monkeypatch, handler)
+    prod = Product(sku="S", title="Test", stock=1)
+    res = await ShopifyPublisher(store_domain="d.myshopify.com", access_token="x").unpublish_listing(
+        ChannelOffer(product=prod, channel="shopify", external_listing_id="")
+    )
+    assert res.success is True
+
+
+def _bigbuy_handler(request: httpx.Request) -> httpx.Response:
+    assert request.headers["authorization"] == "Bearer BB-KEY"
+    path = request.url.path
+    if path.endswith("taxonomies.json"):
+        return httpx.Response(200, json=[{"id": 10, "name": "Maison", "parentTaxonomy": 0}, {"id": 11, "name": "Sous", "parentTaxonomy": 10}])
+    if path.endswith("/products.json"):
+        return httpx.Response(200, json=[
+            {"id": 1, "sku": "S1", "ean13": "4006381333931", "wholesalePrice": 10.0, "retailPrice": 20.0},
+            {"id": 2, "sku": "S2", "ean13": "", "wholesalePrice": 5.0},
+        ])
+    if path.endswith("productsinformation.json"):
+        return httpx.Response(200, json=[
+            {"id": 1, "name": "Lampe de bureau LED", "description": "<p>Belle lampe</p>", "url": "https://bigbuy.eu/p1"},
+            {"id": 2, "name": "Produit sans stock"},
+        ])
+    if path.endswith("productsstockbyhandlingdays.json"):
+        return httpx.Response(200, json=[
+            {"id": 1, "stocks": [{"quantity": 4}, {"quantity": 3}]},
+            {"id": 2, "stocks": [{"quantity": 0}]},
+        ])
+    if path.endswith("productsimages.json"):
+        return httpx.Response(200, json=[
+            {"id": 1, "images": [{"url": "https://img/a.jpg", "isCover": False}, {"url": "https://img/cover.jpg", "isCover": True}]},
+            {"id": 2, "images": [{"url": "https://img/b.jpg", "isCover": True}]},
+        ])
+    return httpx.Response(404)
+
+
+@pytest.mark.asyncio
+async def test_bigbuy_provider_maps_real_fields(monkeypatch):
+    from suppliers import BigBuyProvider
+
+    _mock_transport(monkeypatch, _bigbuy_handler)
+    provider = BigBuyProvider({"BIGBUY_API_KEY": "BB-KEY", "BIGBUY_DEFAULT_SHIPPING": "4.50"})
+    ok, msg = await provider.check()
+    assert ok is True, msg
+    records = await provider.fetch_products(50)
+    assert len(records) == 1  # le produit sans stock est écarté
+    rec = records[0]
+    assert rec.sku == "BB-S1" and rec.ean == "4006381333931"
+    assert rec.buy_price == 10.0 and rec.shipping_cost == 4.5 and rec.stock == 7
+    assert rec.image_url == "https://img/cover.jpg" and rec.title == "Lampe de bureau LED"
+
+
+def _cj_handler(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    if path.endswith("getAccessToken"):
+        return httpx.Response(200, json={"code": 200, "result": True, "data": {"accessToken": "TOK"}})
+    if "frankfurter" in str(request.url):
+        return httpx.Response(200, json={"rates": {"EUR": 0.5}})
+    assert request.headers.get("cj-access-token") == "TOK"
+    if path.endswith("/product/listV2"):
+        return httpx.Response(200, json={"code": 200, "result": True, "data": {"totalPages": 1, "content": [{"productList": [{"id": "P1"}]}]}})
+    if path.endswith("/product/query"):
+        return httpx.Response(200, json={"code": 200, "result": True, "data": {
+            "productNameEn": "Montre sport", "bigImage": "https://img/w.jpg", "description": "desc",
+            "variants": [
+                {"variantSku": "CJ-V-EXPENSIVE", "variantSellPrice": 20.0, "barcode": "", "inventories": [{"countryCode": "CN", "totalInventory": 5}]},
+                {"variantSku": "CJ-V-CHEAP", "variantSellPrice": "10.0", "barcode": "4006381333931", "inventories": [{"countryCode": "CN", "totalInventory": 9}]},
+                {"variantSku": "CJ-V-EMPTY", "variantSellPrice": 1.0, "inventories": [{"countryCode": "CN", "totalInventory": 0}]},
+            ]}})
+    return httpx.Response(404)
+
+
+@pytest.mark.asyncio
+async def test_cj_provider_converts_usd_and_picks_cheapest_in_stock(monkeypatch):
+    import suppliers
+    from suppliers import CJDropshippingProvider
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(suppliers.asyncio, "sleep", no_sleep)
+    suppliers._cj_token_cache.clear()
+    _mock_transport(monkeypatch, _cj_handler)
+    provider = CJDropshippingProvider({"CJ_API_KEY": "CJ-KEY", "CJ_USD_EUR_RATE": "0.9"})
+    records = await provider.fetch_products(10)
+    assert len(records) == 1
+    rec = records[0]
+    assert rec.sku == "CJ-CJ-V-CHEAP" and rec.buy_price == 9.0 and rec.stock == 9 and rec.ean == "4006381333931"
+    assert rec.source_url == ""  # aucun lien inventé
+
+    # Sans taux saisi : taux BCE réel via frankfurter
+    provider = CJDropshippingProvider({"CJ_API_KEY": "CJ-KEY"})
+    records = await provider.fetch_products(10)
+    assert records[0].buy_price == 5.0
+
+
+def test_supplier_sync_end_to_end_and_no_demo(isolated_db, monkeypatch):
     main = isolated_db
+    _mock_transport(monkeypatch, _bigbuy_handler)
     with TestClient(main.app) as client:
-        # 1. Page d'accueil servie avec les donnees de sample_products.csv
-        r = client.get("/")
-        assert r.status_code == 200
-        assert "OmniMargin Publisher" in r.text
-        assert "Mode Simulation" in r.text
-        assert "Moulin à Café" in r.text
-
-        # 2. Verifier le snapshot /api/state
+        # Base vide : aucun produit fictif au démarrage
         state = client.get("/api/state").json()
-        assert state["settings"]["dry_run"] is True
-        assert len(state["products"]) == 5
+        assert state["products"] == []
+        assert "dry_run" not in state["settings"]
 
-        # Trouver le produit sans EAN (CSV-BAG-104) et un produit avec EAN (CSV-CAFE-101)
-        bag = next(p for p in state["products"] if p["sku"] == "CSV-BAG-104")
-        cafe = next(p for p in state["products"] if p["sku"] == "CSV-CAFE-101")
+        # Routes de simulation supprimées
+        assert client.post("/api/import/demo").status_code in (404, 405)
+        assert client.post("/api/settings/mode", json={"dry_run": True}).status_code in (404, 405)
+        assert client.post("/api/products/1/simulate-out-of-stock").status_code in (404, 405)
 
-        # 3. Edition en ligne du prix de vente et activation d'Amazon sur le sac sans EAN -> doit bloquer
-        patch_res = client.patch(
-            f"/api/products/{bag['id']}",
-            json={"title": "Sac Antivol Edition Pro", "sell_price": 49.90, "target_amazon": True},
-        )
-        assert patch_res.status_code == 200
-        assert patch_res.json()["product"]["title"] == "Sac Antivol Edition Pro"
+        # Sans fournisseur configuré : erreur claire
+        r = client.post("/api/suppliers/sync")
+        assert r.status_code == 400
 
-        pub_bag = client.post(f"/api/products/{bag['id']}/publish").json()
-        assert pub_bag["result"]["success"] is False
-        assert pub_bag["product"]["status"] == "Erreur API"
-        assert "EAN/UPC" in pub_bag["product"]["last_error"]
+        # Configuration BigBuy depuis l'interface (test de connexion réel inclus)
+        r = client.post("/api/suppliers/bigbuy", json={"values": {"BIGBUY_API_KEY": "BB-KEY"}})
+        assert r.status_code == 200 and r.json()["connected"] is True
 
-        # 4. Publier le moulin a cafe (avec EAN valide) sur Shopify + WooCommerce + eBay + Amazon
-        client.patch(
-            f"/api/products/{cafe['id']}",
-            json={"target_ebay": True, "target_amazon": True},
-        )
-        pub_cafe = client.post(f"/api/products/{cafe['id']}/publish").json()
-        assert pub_cafe["result"]["success"] is True
-        assert pub_cafe["product"]["status"] == "Publié"
+        r = client.post("/api/suppliers/sync").json()
+        assert r["imported"] == 1 and r["created"] == 1
+        assert r["sources"]["bigbuy"]["ok"] is True
 
-        # 5. Simuler une rupture fournisseur -> declenche la regle de protection
-        prot = client.post(f"/api/products/{cafe['id']}/simulate-out-of-stock").json()
-        assert prot["protection"]["protected_products"] == 1
-        updated_state = client.get("/api/state").json()
-        cafe_after = next(p for p in updated_state["products"] if p["sku"] == "CSV-CAFE-101")
-        assert cafe_after["status"] == "En pause"
-        assert cafe_after["stock"] == 0
+        state = client.get("/api/state").json()
+        prod = state["products"][0]
+        assert prod["sku"] == "BB-S1" and prod["stock"] == 7 and prod["status"] == "Brouillon"
+        assert prod["sell_price"] > prod["total_cost"]
 
-        # 6. Activer Auto-publication et importer les opportunites demo
+        # Deuxième synchro : mise à jour sans doublon
+        r = client.post("/api/suppliers/sync").json()
+        assert r["created"] == 0
+        assert len(client.get("/api/state").json()["products"]) == 1
+
+        # La page affiche les sources
+        html = client.get("/").text
+        assert "Sources de produits" in html and "BigBuy" in html
+
+
+def test_publish_protection_and_price_push_flow(isolated_db, monkeypatch):
+    main = isolated_db
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        url = str(request.url)
+        if "products.json" in url and request.method == "POST":
+            return httpx.Response(201, json={"product": {"id": 1, "handle": "h", "variants": [{"id": 2, "inventory_item_id": 3}]}})
+        if "locations.json" in url:
+            return httpx.Response(200, json={"locations": [{"id": 9}]})
+        if "inventory_levels/set.json" in url:
+            return httpx.Response(200, json={})
+        if "/products/1.json" in url:
+            return httpx.Response(200, json={"product": {"id": 1, "handle": "h"}})
+        if "/variants/2.json" in url:
+            return httpx.Response(200, json={"variant": {"id": 2}})
+        return httpx.Response(404, json={"message": f"unhandled {url}"})
+
+    _mock_transport(monkeypatch, handler)
+    with TestClient(main.app) as client:
         client.post(
-            "/api/settings/auto",
-            json={
-                "auto_publish": True,
-                "min_margin_pct": 20.0,
-                "target_margin_pct": 32.0,
-                "platform_fee_pct": 12.0,
-                "default_shopify": True,
-                "default_woocommerce": True,
-                "default_ebay": False,
-                "default_amazon": False,
-                "stock_protection_enabled": True,
-                "stock_protection_mode": "unpublish",
-            },
-        )
-        demo_res = client.post("/api/import/demo").json()
-        assert demo_res["imported"] == 5
-        # 3 produits demo ont marge >= 20% ET EAN valide (SUP-AUDIO-001, SUP-HOME-002, SUP-FIT-003)
-        # SUP-ACC-004 n'a pas d'EAN, SUP-KIT-005 a une marge inferieure a 20%
-        assert demo_res["auto_published"] == 3
-
-        # 7. Tester "Tout publier les opportunites pretes"
-        bulk_res = client.post("/api/products/publish-ready").json()
-        assert bulk_res["published_count"] >= 1
-
-        # 8. Verifier le bouton engrenage, bouton Voir, fiche produit et cles API
-        home_html = client.get("/").text
-        assert 'aria-label="Configurer les clés API"' in home_html
-        assert "openProductModal(" in home_html
-
-        detail_cafe = client.get(f"/api/products/{cafe['id']}")
-        assert detail_cafe.status_code == 200
-        assert detail_cafe.json()["validations"]["amazon"]["is_valid"] is False  # Stock = 0 apres rupture simulee
-
-        desk = next(p for p in state["products"] if p["sku"] == "CSV-DESK-102")
-        detail = client.get(f"/api/products/{desk['id']}")
-        assert detail.status_code == 200
-        assert detail.json()["validations"]["amazon"]["is_valid"] is True
-        assert detail.json()["validations"]["shopify"]["is_valid"] is True
-
-        # En dry_run, aucune URL fictive ne doit etre generee
-        pub_desk = client.post(f"/api/products/{desk['id']}/publish").json()
-        assert all(o["external_url"] == "" for o in pub_desk["product"]["offers"])
-
-        # Verification directe en dry_run doit indiquer qu'aucune annonce reelle n'est publiee
-        ver_res = client.post(f"/api/products/{desk['id']}/verify").json()
-        assert ver_res["verification"]["verified"] == []
-        save_keys = client.post(
             "/api/connections/shopify",
-            json={"values": {"SHOPIFY_STORE_DOMAIN": "test-shop.myshopify.com", "SHOPIFY_ACCESS_TOKEN": "shpat_123456"}},
+            json={"values": {"SHOPIFY_STORE_DOMAIN": "demo.myshopify.com", "SHOPIFY_ACCESS_TOKEN": "shpat_x"}},
         )
-        assert save_keys.status_code == 200
-        clear_keys = client.post(
-            "/api/connections/shopify",
-            json={"values": {}, "clear": True},
-        )
-        assert clear_keys.status_code == 200
+        created = client.post("/api/products", json={
+            "sku": "MAN-1", "ean": "4006381333931", "title": "Produit manuel", "image_url": "https://img/x.jpg",
+            "buy_price": 10.0, "shipping_cost": 2.0, "stock": 5,
+        }).json()
+        pid = created["product"]["id"]
+        client.patch(f"/api/products/{pid}", json={"target_shopify": True, "target_woocommerce": False, "target_ebay": False, "target_amazon": False})
+
+        pub = client.post(f"/api/products/{pid}/publish").json()
+        assert pub["result"]["success"] is True, pub
+        offers = pub["product"]["offers"]
+        assert offers[0]["external_url"] == "https://demo.myshopify.com/products/h"
+
+        # Rupture réelle : protection dépublie l'annonce (appel PUT réel)
+        client.patch(f"/api/products/{pid}", json={"stock": 0})
+        prot = client.post("/api/protection/run").json()
+        assert prot["protected_products"] == 1
+        after = client.get("/api/state").json()["products"][0]
+        assert after["status"] == "En pause"
+        assert any(m == "PUT" and "/products/1.json" in u for m, u in calls)
+
+
+def test_optional_password_protection(isolated_db, monkeypatch):
+    main = isolated_db
+    monkeypatch.setenv("APP_PASSWORD", "s3cret")
+    monkeypatch.setenv("APP_USER", "boss")
+    with TestClient(main.app) as client:
+        assert client.get("/").status_code == 401
+        assert client.get("/", auth=("boss", "bad")).status_code == 401
+        assert client.get("/", auth=("boss", "s3cret")).status_code == 200

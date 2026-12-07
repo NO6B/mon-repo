@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import os
+import secrets
+from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -11,19 +15,15 @@ from typing import Any, Optional
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
-from connectors import (
-    CsvSupplierConnector,
-    DemoSupplierConnector,
-    JsonFeedSupplierConnector,
-    parse_csv_products,
-)
+from connectors import JsonFeedSupplierConnector, parse_csv_products
 from publishers import build_publisher
+from suppliers import PROVIDERS, supplier_config_key
 from database import SessionLocal, get_db, init_db
 from engine import (
     bulk_publish_ready,
@@ -34,6 +34,7 @@ from engine import (
     publish_product,
     recalculate_product_metrics,
     run_stock_protection_cycle,
+    sync_suppliers,
     unpublish_product,
     upsert_product_from_record,
     verify_product_offers,
@@ -54,14 +55,10 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
-SAMPLE_CSV_PATH = BASE_DIR / "sample_products.csv"
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 scheduler = AsyncIOScheduler()
-
-
-class ModeUpdatePayload(BaseModel):
-    dry_run: bool
+sync_lock = asyncio.Lock()
 
 
 class AutoSettingsPayload(BaseModel):
@@ -127,42 +124,56 @@ class ChannelCredentialsPayload(BaseModel):
 
 
 async def scheduled_protection_job() -> None:
-    """Tache planifiee toutes les 15 minutes : protection contre les ruptures fournisseurs."""
-    with SessionLocal() as db:
-        settings = ensure_settings(db)
-        if settings.stock_protection_enabled:
-            await run_stock_protection_cycle(db, settings)
+    """Tâche planifiée : protection contre les ruptures fournisseurs (stock déjà synchronisé en base)."""
+    async with sync_lock:
+        with SessionLocal() as db:
+            settings = ensure_settings(db)
+            if settings.stock_protection_enabled:
+                await run_stock_protection_cycle(db, settings)
 
 
-def _seed_initial_catalog() -> None:
-    """Charge sample_products.csv au premier demarrage si la base est vide."""
-    with SessionLocal() as db:
-        settings = ensure_settings(db)
-        count = db.scalar(select(func.count(Product.id))) or 0
-        if count == 0 and SAMPLE_CSV_PATH.exists():
-            connector = CsvSupplierConnector(SAMPLE_CSV_PATH)
-            for rec in connector.load_products():
-                upsert_product_from_record(db, rec, settings)
-            db.commit()
+async def scheduled_supplier_sync_job() -> None:
+    """Tâche planifiée : récupération automatique des produits, prix et stocks chez les fournisseurs."""
+    async with sync_lock:
+        with SessionLocal() as db:
+            settings = ensure_settings(db)
+            await sync_suppliers(db, settings)
+            if settings.stock_protection_enabled:
+                await run_stock_protection_cycle(db, settings)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    _seed_initial_catalog()
 
     with SessionLocal() as db:
         settings = ensure_settings(db)
         await check_all_connections(db, settings)
-        interval_minutes = max(1, int(settings.protection_interval_minutes or 15))
+        protection_minutes = max(1, int(settings.protection_interval_minutes or 15))
+    sync_minutes = max(5, int(os.getenv("SYNC_INTERVAL_MINUTES", "30") or 30))
 
     if not scheduler.running:
         scheduler.add_job(
             scheduled_protection_job,
             trigger="interval",
-            minutes=interval_minutes,
+            minutes=protection_minutes,
             id="stock_protection_job",
             replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        sync_job_kwargs: dict[str, Any] = {}
+        if os.getenv("SYNC_ON_START", "true").lower() != "false":
+            sync_job_kwargs["next_run_time"] = datetime.now(timezone.utc) + timedelta(seconds=10)
+        scheduler.add_job(
+            scheduled_supplier_sync_job,
+            trigger="interval",
+            minutes=sync_minutes,
+            id="supplier_sync_job",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            **sync_job_kwargs,
         )
         scheduler.start()
 
@@ -179,6 +190,28 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def optional_basic_auth(request: Request, call_next):
+    """Protège l'application par mot de passe si APP_PASSWORD est défini dans l'environnement."""
+    password = os.getenv("APP_PASSWORD", "")
+    if not password:
+        return await call_next(request)
+    expected_user = os.getenv("APP_USER", "admin")
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("basic "):
+        try:
+            user, _, pwd = base64.b64decode(header[6:]).decode("utf-8").partition(":")
+        except (ValueError, UnicodeDecodeError):
+            user, pwd = "", ""
+        if secrets.compare_digest(user, expected_user) and secrets.compare_digest(pwd, password):
+            return await call_next(request)
+    return Response(
+        status_code=401,
+        content="Authentification requise",
+        headers={"WWW-Authenticate": 'Basic realm="OmniMargin Publisher"'},
+    )
 
 
 def _mask_secret(value: str) -> str:
@@ -247,6 +280,43 @@ def _build_channel_fields_for_ui(db: Session) -> dict[str, list[dict[str, Any]]]
     return output
 
 
+def _build_supplier_fields_for_ui(db: Session) -> list[dict[str, Any]]:
+    """Structure de configuration des fournisseurs pour l'interface (secrets masqués)."""
+    db_map = get_channel_configs_map(db)
+    rows = {row.channel: row for row in db.scalars(select(ChannelConfig)).all()}
+    output: list[dict[str, Any]] = []
+    for key, cls in PROVIDERS.items():
+        cfg_key = supplier_config_key(key)
+        stored = db_map.get(cfg_key, {})
+        provider = cls(stored)
+        row = rows.get(cfg_key)
+        fields = []
+        for spec in cls.fields:
+            raw_val = stored.get(spec.key) or os.getenv(spec.key, "")
+            fields.append(
+                {
+                    "key": spec.key,
+                    "label": spec.label,
+                    "is_secret": spec.is_secret,
+                    "has_value": bool(raw_val),
+                    "masked_preview": _mask_secret(raw_val) if spec.is_secret and raw_val else "",
+                    "display_value": "" if spec.is_secret else (raw_val or spec.default),
+                }
+            )
+        output.append(
+            {
+                "key": key,
+                "label": cls.label,
+                "configured": provider.is_configured,
+                "ok": bool(row.connection_ok) if row else False,
+                "message": row.connection_message if row else "Jamais synchronisé",
+                "last_sync_at": row.last_checked_at if row else None,
+                "fields": fields,
+            }
+        )
+    return output
+
+
 def _serialize_dashboard(db: Session) -> dict[str, Any]:
     """Assemble toutes les donnees necessaires au rendu HTML ou JSON."""
     settings = ensure_settings(db)
@@ -284,6 +354,7 @@ def _serialize_dashboard(db: Session) -> dict[str, Any]:
         "logs": logs,
         "connections": connections,
         "channel_fields": _build_channel_fields_for_ui(db),
+        "suppliers": _build_supplier_fields_for_ui(db),
         "stats": {
             "total": len(products),
             "published": published_count,
@@ -329,7 +400,6 @@ def _serialize_product_json(p: Product) -> dict[str, Any]:
                 "external_url": o.external_url,
                 "published_price": o.published_price,
                 "published_stock": o.published_stock,
-                "is_dry_run": o.is_dry_run,
                 "last_error": o.last_error,
             }
             for o in p.offers
@@ -350,7 +420,6 @@ async def get_state(db: Session = Depends(get_db)):
     settings: AppSettings = data["settings"]
     return {
         "settings": {
-            "dry_run": settings.dry_run,
             "auto_publish": settings.auto_publish,
             "min_margin_pct": settings.min_margin_pct,
             "target_margin_pct": settings.target_margin_pct,
@@ -380,14 +449,6 @@ async def get_state(db: Session = Depends(get_db)):
             for log in data["logs"]
         ],
     }
-
-
-@app.post("/api/settings/mode")
-async def toggle_mode(payload: ModeUpdatePayload, db: Session = Depends(get_db)):
-    settings = ensure_settings(db)
-    settings.dry_run = payload.dry_run
-    db.commit()
-    return {"dry_run": settings.dry_run}
 
 
 @app.post("/api/settings/auto")
@@ -432,18 +493,17 @@ async def recheck_connections(db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/connections/{channel}")
-async def save_channel_credentials(
-    channel: str,
+def _store_config(
+    db: Session,
+    row_key: str,
     payload: ChannelCredentialsPayload,
-    db: Session = Depends(get_db),
-):
-    if channel not in CHANNELS:
-        raise HTTPException(status_code=404, detail="Canal inconnu")
-
-    row = db.get(ChannelConfig, channel)
+    secret_keys: set[str],
+    allowed_keys: Optional[set[str]] = None,
+) -> None:
+    """Enregistre (ou efface) la configuration d'un canal ou fournisseur dans ChannelConfig."""
+    row = db.get(ChannelConfig, row_key)
     if row is None:
-        row = ChannelConfig(channel=channel)
+        row = ChannelConfig(channel=row_key)
         db.add(row)
 
     try:
@@ -456,16 +516,9 @@ async def save_channel_credentials(
     if payload.clear:
         existing = {}
     else:
-        secret_keys = {
-            "SHOPIFY_ACCESS_TOKEN",
-            "WOOCOMMERCE_CONSUMER_KEY",
-            "WOOCOMMERCE_CONSUMER_SECRET",
-            "EBAY_CLIENT_SECRET",
-            "EBAY_REFRESH_TOKEN",
-            "AMAZON_LWA_CLIENT_SECRET",
-            "AMAZON_LWA_REFRESH_TOKEN",
-        }
         for k, v in payload.values.items():
+            if allowed_keys is not None and k not in allowed_keys:
+                continue
             cleaned = (v or "").strip()
             if "•••" in cleaned:
                 continue
@@ -477,6 +530,27 @@ async def save_channel_credentials(
 
     row.config_json = json.dumps(existing, ensure_ascii=False)
     db.commit()
+
+
+@app.post("/api/connections/{channel}")
+async def save_channel_credentials(
+    channel: str,
+    payload: ChannelCredentialsPayload,
+    db: Session = Depends(get_db),
+):
+    if channel not in CHANNELS:
+        raise HTTPException(status_code=404, detail="Canal inconnu")
+
+    secret_keys = {
+        "SHOPIFY_ACCESS_TOKEN",
+        "WOOCOMMERCE_CONSUMER_KEY",
+        "WOOCOMMERCE_CONSUMER_SECRET",
+        "EBAY_CLIENT_SECRET",
+        "EBAY_REFRESH_TOKEN",
+        "AMAZON_LWA_CLIENT_SECRET",
+        "AMAZON_LWA_REFRESH_TOKEN",
+    }
+    _store_config(db, channel, payload, secret_keys)
 
     settings = ensure_settings(db)
     statuses = await check_all_connections(db, settings)
@@ -531,7 +605,7 @@ async def get_product_detail(product_id: int, db: Session = Depends(get_db)):
     configs = get_channel_configs_map(db)
     validations: dict[str, Any] = {}
     for ch in CHANNELS:
-        pub = build_publisher(ch, dry_run=settings.dry_run, channel_configs=configs)
+        pub = build_publisher(ch, channel_configs=configs)
         val = pub.validate_product(product)
         validations[ch] = {
             "is_valid": val.is_valid,
@@ -547,7 +621,6 @@ async def get_product_detail(product_id: int, db: Session = Depends(get_db)):
     return {
         "product": _serialize_product_json(product),
         "validations": validations,
-        "dry_run": settings.dry_run,
         "logs": [
             {
                 "channel": lg.channel,
@@ -631,38 +704,11 @@ async def verify_single_product(product_id: int, db: Session = Depends(get_db)):
     return {"verification": res, "product": _serialize_product_json(product)}
 
 
-@app.post("/api/products/{product_id}/simulate-out-of-stock")
-async def simulate_out_of_stock(product_id: int, db: Session = Depends(get_db)):
-    product = db.get(Product, product_id)
-    if product is None:
-        raise HTTPException(status_code=404, detail="Produit introuvable")
-    settings = ensure_settings(db)
-    res = await run_stock_protection_cycle(db, settings, forced_zero_product_id=product_id)
-    return {"protection": res}
-
-
 @app.post("/api/products/publish-ready")
 async def publish_all_ready(db: Session = Depends(get_db)):
     settings = ensure_settings(db)
     summary = await bulk_publish_ready(db, settings)
     return summary
-
-
-@app.post("/api/import/demo")
-async def import_demo_opportunities(db: Session = Depends(get_db)):
-    settings = ensure_settings(db)
-    records = DemoSupplierConnector.get_opportunities()
-    touched: list[Product] = []
-    created = 0
-    for rec in records:
-        prod, is_new = upsert_product_from_record(db, rec, settings)
-        touched.append(prod)
-        if is_new:
-            created += 1
-    db.commit()
-
-    auto_published = await evaluate_auto_publish(db, touched, settings)
-    return {"imported": len(touched), "created": created, "auto_published": auto_published}
 
 
 @app.post("/api/import/csv")
@@ -671,13 +717,10 @@ async def import_csv_products(
     db: Session = Depends(get_db),
 ):
     settings = ensure_settings(db)
-    if file is not None and file.filename:
-        raw = await file.read()
-        records = parse_csv_products(raw.decode("utf-8", errors="replace"), source_name=file.filename)
-    elif SAMPLE_CSV_PATH.exists():
-        records = CsvSupplierConnector(SAMPLE_CSV_PATH).load_products()
-    else:
-        return JSONResponse({"imported": 0, "created": 0, "auto_published": 0})
+    if file is None or not file.filename:
+        raise HTTPException(status_code=400, detail="Aucun fichier CSV fourni.")
+    raw = await file.read()
+    records = parse_csv_products(raw.decode("utf-8", errors="replace"), source_name=file.filename)
 
     touched: list[Product] = []
     created = 0
@@ -718,6 +761,42 @@ async def import_json_feed(payload: JsonFeedImportPayload, db: Session = Depends
     return {"imported": len(touched), "created": created, "auto_published": auto_published}
 
 
+@app.post("/api/suppliers/sync")
+async def sync_suppliers_now(only: Optional[str] = None, db: Session = Depends(get_db)):
+    """Lance immédiatement la récupération des produits chez les fournisseurs configurés."""
+    if only is not None and only not in PROVIDERS:
+        raise HTTPException(status_code=404, detail="Fournisseur inconnu")
+    settings = ensure_settings(db)
+    if sync_lock.locked():
+        raise HTTPException(status_code=409, detail="Une synchronisation est déjà en cours.")
+    async with sync_lock:
+        summary = await sync_suppliers(db, settings, only=only)
+    if not summary["sources"]:
+        raise HTTPException(status_code=400, detail="Aucun fournisseur configuré : ajoutez une clé API ou une URL de flux.")
+    return summary
+
+
+@app.post("/api/suppliers/{key}")
+async def save_supplier_config(
+    key: str,
+    payload: ChannelCredentialsPayload,
+    db: Session = Depends(get_db),
+):
+    cls = PROVIDERS.get(key)
+    if cls is None:
+        raise HTTPException(status_code=404, detail="Fournisseur inconnu")
+    secret_keys = {f.key for f in cls.fields if f.is_secret}
+    _store_config(db, supplier_config_key(key), payload, secret_keys, {f.key for f in cls.fields})
+
+    stored = get_channel_configs_map(db).get(supplier_config_key(key), {})
+    ok, message = await cls(stored).check()
+    row = db.get(ChannelConfig, supplier_config_key(key))
+    row.connection_ok = ok
+    row.connection_message = message[:255]
+    db.commit()
+    return {"supplier": key, "connected": ok, "message": message}
+
+
 @app.post("/api/protection/run")
 async def run_protection_now(db: Session = Depends(get_db)):
     settings = ensure_settings(db)
@@ -730,7 +809,7 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "main:app",
-        host=os.getenv("APP_HOST", "0.0.0.0"),
+        host=os.getenv("APP_HOST", "127.0.0.1"),
         port=int(os.getenv("APP_PORT", "8000")),
-        reload=True,
+        reload=os.getenv("APP_RELOAD", "false").lower() == "true",
     )

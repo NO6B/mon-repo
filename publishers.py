@@ -7,7 +7,6 @@ import json
 import os
 import re
 import time
-import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
@@ -57,7 +56,6 @@ class PublishResult:
     success: bool
     channel: str
     action: str
-    is_dry_run: bool
     message: str
     external_listing_id: str = ""
     external_inventory_id: str = ""
@@ -119,8 +117,7 @@ class BasePublisher(ABC):
     channel_name: str = "base"
     requires_ean: bool = True
 
-    def __init__(self, dry_run: bool = True, timeout: float = 20.0) -> None:
-        self.dry_run = dry_run
+    def __init__(self, timeout: float = 20.0) -> None:
         self.timeout = timeout
 
     def validate_product(self, product: Product) -> ValidationResult:
@@ -191,10 +188,9 @@ class ShopifyPublisher(BasePublisher):
         store_domain: Optional[str] = None,
         access_token: Optional[str] = None,
         api_version: Optional[str] = None,
-        dry_run: bool = True,
         timeout: float = 20.0,
     ) -> None:
-        super().__init__(dry_run=dry_run, timeout=timeout)
+        super().__init__(timeout=timeout)
         self.store_domain = (store_domain or os.getenv("SHOPIFY_STORE_DOMAIN", "")).strip()
         self.store_domain = self.store_domain.replace("https://", "").replace("http://", "").rstrip("/")
         self.access_token = (access_token or os.getenv("SHOPIFY_ACCESS_TOKEN", "")).strip()
@@ -279,40 +275,24 @@ class ShopifyPublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=self.dry_run,
                 message=validation.error_summary,
             )
 
         payload = self._build_product_payload(product)
 
-        if self.dry_run:
-            fake_id = offer.external_listing_id if offer and offer.external_listing_id else f"sim-shp-{uuid.uuid4().hex[:8]}"
-            fake_var = offer.external_inventory_id if offer and offer.external_inventory_id else f"sim-var-{uuid.uuid4().hex[:8]}"
-            return PublishResult(
-                success=True,
-                channel=self.channel_name,
-                action="publish",
-                is_dry_run=True,
-                external_listing_id=fake_id,
-                external_inventory_id=fake_var,
-                external_url="",
-                message=f"[SIMULATION] Produit prêt pour Shopify (POST /admin/api/{self.api_version}/products.json)",
-                payload_sent=payload,
-            )
 
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=False,
                 message="Shopify non configuré : renseignez SHOPIFY_STORE_DOMAIN et SHOPIFY_ACCESS_TOKEN.",
                 payload_sent=payload,
             )
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                if offer and offer.external_listing_id and not offer.external_listing_id.startswith("sim-"):
+                if offer and offer.external_listing_id:
                     payload["product"]["id"] = int(offer.external_listing_id)
                     resp = await client.put(
                         f"{self._base_url()}/products/{offer.external_listing_id}.json",
@@ -331,7 +311,6 @@ class ShopifyPublisher(BasePublisher):
                     success=False,
                     channel=self.channel_name,
                     action="publish",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"Shopify API: {_extract_api_error(resp)}",
                     payload_sent=payload,
@@ -358,7 +337,6 @@ class ShopifyPublisher(BasePublisher):
                 success=True,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=prod_id,
                 external_inventory_id=ext_inv,
@@ -372,7 +350,6 @@ class ShopifyPublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=False,
                 message=f"Erreur réseau Shopify: {exc}",
                 payload_sent=payload,
             )
@@ -417,23 +394,12 @@ class ShopifyPublisher(BasePublisher):
                 "price": f"{product.sell_price:.2f}",
             }
         }
-        if self.dry_run or offer.external_listing_id.startswith("sim-"):
-            return PublishResult(
-                success=True,
-                channel=self.channel_name,
-                action="stock_sync",
-                is_dry_run=True,
-                external_listing_id=offer.external_listing_id,
-                message=f"[SIMULATION] Stock ({product.stock}) & prix ({product.sell_price:.2f} €) mis à jour sur Shopify.",
-                payload_sent=payload,
-            )
 
         if not self.is_configured or not offer.external_listing_id:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="stock_sync",
-                is_dry_run=False,
                 message="Impossible de synchroniser Shopify : configuration ou ID produit manquant.",
             )
 
@@ -456,7 +422,6 @@ class ShopifyPublisher(BasePublisher):
                     success=False,
                     channel=self.channel_name,
                     action="stock_sync",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"Shopify sync: {_extract_api_error(resp)}",
                     payload_sent=payload,
@@ -469,7 +434,6 @@ class ShopifyPublisher(BasePublisher):
                         success=False,
                         channel=self.channel_name,
                         action="stock_sync",
-                        is_dry_run=False,
                         message=f"Shopify stock sync: {inv_err}",
                     )
 
@@ -477,7 +441,6 @@ class ShopifyPublisher(BasePublisher):
                 success=True,
                 channel=self.channel_name,
                 action="stock_sync",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=offer.external_listing_id,
                 message=f"Stock Shopify mis à jour ({product.stock})",
@@ -488,20 +451,18 @@ class ShopifyPublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="stock_sync",
-                is_dry_run=False,
                 message=f"Erreur réseau Shopify sync: {exc}",
             )
 
     async def unpublish_listing(self, offer: ChannelOffer) -> PublishResult:
         payload = {"product": {"id": offer.external_listing_id, "status": "draft"}}
-        if self.dry_run or not offer.external_listing_id or offer.external_listing_id.startswith("sim-"):
+        if not offer.external_listing_id:
             return PublishResult(
                 success=True,
                 channel=self.channel_name,
                 action="unpublish",
-                is_dry_run=True,
                 external_listing_id=offer.external_listing_id,
-                message="[SIMULATION] Annonce passée en brouillon sur Shopify.",
+                message="Aucune annonce Shopify à retirer (pas d'identifiant distant).",
                 payload_sent=payload,
             )
 
@@ -510,7 +471,6 @@ class ShopifyPublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="unpublish",
-                is_dry_run=False,
                 message="Shopify non configuré.",
             )
 
@@ -526,7 +486,6 @@ class ShopifyPublisher(BasePublisher):
                     success=False,
                     channel=self.channel_name,
                     action="unpublish",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"Shopify dépublication: {_extract_api_error(resp)}",
                 )
@@ -534,7 +493,6 @@ class ShopifyPublisher(BasePublisher):
                 success=True,
                 channel=self.channel_name,
                 action="unpublish",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=offer.external_listing_id,
                 message="Annonce dépubliée (brouillon) sur Shopify.",
@@ -545,25 +503,22 @@ class ShopifyPublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="unpublish",
-                is_dry_run=False,
                 message=f"Erreur réseau Shopify dépublication: {exc}",
             )
 
     async def verify_listing(self, offer: ChannelOffer) -> PublishResult:
-        if not offer.external_listing_id or offer.external_listing_id.startswith("sim-"):
+        if not offer.external_listing_id:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=offer.is_dry_run,
-                message="Aucune annonce réelle Shopify associée (publiez d'abord en mode Publication Réelle).",
+                message="Aucune annonce réelle Shopify associée (publiez d'abord le produit).",
             )
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=False,
                 message="Shopify non configuré.",
             )
         endpoint = f"{self._base_url()}/products/{offer.external_listing_id}.json"
@@ -575,7 +530,6 @@ class ShopifyPublisher(BasePublisher):
                     success=False,
                     channel=self.channel_name,
                     action="verify",
-                    is_dry_run=False,
                     endpoint=f"GET {endpoint}",
                     http_status=resp.status_code,
                     message=f"Vérification Shopify: {_extract_api_error(resp)}",
@@ -593,7 +547,6 @@ class ShopifyPublisher(BasePublisher):
                 success=True,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=False,
                 endpoint=f"GET {endpoint}",
                 http_status=resp.status_code,
                 external_listing_id=prod_id,
@@ -606,7 +559,6 @@ class ShopifyPublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=False,
                 endpoint=f"GET {endpoint}",
                 message=f"Erreur réseau vérification Shopify: {exc}",
             )
@@ -623,10 +575,9 @@ class WooCommercePublisher(BasePublisher):
         site_url: Optional[str] = None,
         consumer_key: Optional[str] = None,
         consumer_secret: Optional[str] = None,
-        dry_run: bool = True,
         timeout: float = 20.0,
     ) -> None:
-        super().__init__(dry_run=dry_run, timeout=timeout)
+        super().__init__(timeout=timeout)
         self.site_url = (site_url or os.getenv("WOOCOMMERCE_SITE_URL", "")).strip().rstrip("/")
         self.consumer_key = (consumer_key or os.getenv("WOOCOMMERCE_CONSUMER_KEY", "")).strip()
         self.consumer_secret = (consumer_secret or os.getenv("WOOCOMMERCE_CONSUMER_SECRET", "")).strip()
@@ -704,38 +655,24 @@ class WooCommercePublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=self.dry_run,
                 message=validation.error_summary,
             )
 
         payload = self._build_payload(product)
 
-        if self.dry_run:
-            fake_id = offer.external_listing_id if offer and offer.external_listing_id else f"sim-woo-{uuid.uuid4().hex[:8]}"
-            return PublishResult(
-                success=True,
-                channel=self.channel_name,
-                action="publish",
-                is_dry_run=True,
-                external_listing_id=fake_id,
-                external_url="",
-                message="[SIMULATION] Produit prêt pour WooCommerce (POST /wp-json/wc/v3/products)",
-                payload_sent=payload,
-            )
 
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=False,
                 message="WooCommerce non configuré : renseignez SITE_URL, CONSUMER_KEY et CONSUMER_SECRET.",
                 payload_sent=payload,
             )
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                if offer and offer.external_listing_id and not offer.external_listing_id.startswith("sim-"):
+                if offer and offer.external_listing_id:
                     resp = await client.put(
                         self._endpoint(f"products/{offer.external_listing_id}"),
                         auth=self._auth(),
@@ -753,7 +690,6 @@ class WooCommercePublisher(BasePublisher):
                     success=False,
                     channel=self.channel_name,
                     action="publish",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"WooCommerce API: {_extract_api_error(resp)}",
                     payload_sent=payload,
@@ -765,7 +701,6 @@ class WooCommercePublisher(BasePublisher):
                 success=True,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=prod_id,
                 external_url=str(data.get("permalink", "")),
@@ -778,7 +713,6 @@ class WooCommercePublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=False,
                 message=f"Erreur réseau WooCommerce: {exc}",
                 payload_sent=payload,
             )
@@ -791,23 +725,12 @@ class WooCommercePublisher(BasePublisher):
             "stock_quantity": int(product.stock),
             "stock_status": "instock" if product.stock > 0 else "outofstock",
         }
-        if self.dry_run or offer.external_listing_id.startswith("sim-"):
-            return PublishResult(
-                success=True,
-                channel=self.channel_name,
-                action="stock_sync",
-                is_dry_run=True,
-                external_listing_id=offer.external_listing_id,
-                message=f"[SIMULATION] Stock ({product.stock}) & prix ({product.sell_price:.2f} €) mis à jour sur WooCommerce.",
-                payload_sent=payload,
-            )
 
         if not self.is_configured or not offer.external_listing_id:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="stock_sync",
-                is_dry_run=False,
                 message="WooCommerce non configuré ou ID produit manquant.",
             )
 
@@ -823,7 +746,6 @@ class WooCommercePublisher(BasePublisher):
                     success=False,
                     channel=self.channel_name,
                     action="stock_sync",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"WooCommerce sync: {_extract_api_error(resp)}",
                     payload_sent=payload,
@@ -832,7 +754,6 @@ class WooCommercePublisher(BasePublisher):
                 success=True,
                 channel=self.channel_name,
                 action="stock_sync",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=offer.external_listing_id,
                 message=f"Stock WooCommerce mis à jour ({product.stock})",
@@ -843,20 +764,18 @@ class WooCommercePublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="stock_sync",
-                is_dry_run=False,
                 message=f"Erreur réseau WooCommerce sync: {exc}",
             )
 
     async def unpublish_listing(self, offer: ChannelOffer) -> PublishResult:
         payload = {"status": "draft", "stock_quantity": 0, "stock_status": "outofstock"}
-        if self.dry_run or not offer.external_listing_id or offer.external_listing_id.startswith("sim-"):
+        if not offer.external_listing_id:
             return PublishResult(
                 success=True,
                 channel=self.channel_name,
                 action="unpublish",
-                is_dry_run=True,
                 external_listing_id=offer.external_listing_id,
-                message="[SIMULATION] Annonce passée en brouillon sur WooCommerce.",
+                message="Aucune annonce WooCommerce à retirer (pas d'identifiant distant).",
                 payload_sent=payload,
             )
 
@@ -865,7 +784,6 @@ class WooCommercePublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="unpublish",
-                is_dry_run=False,
                 message="WooCommerce non configuré.",
             )
 
@@ -881,7 +799,6 @@ class WooCommercePublisher(BasePublisher):
                     success=False,
                     channel=self.channel_name,
                     action="unpublish",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"WooCommerce dépublication: {_extract_api_error(resp)}",
                 )
@@ -889,7 +806,6 @@ class WooCommercePublisher(BasePublisher):
                 success=True,
                 channel=self.channel_name,
                 action="unpublish",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=offer.external_listing_id,
                 message="Annonce dépubliée (brouillon) sur WooCommerce.",
@@ -900,25 +816,22 @@ class WooCommercePublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="unpublish",
-                is_dry_run=False,
                 message=f"Erreur réseau WooCommerce dépublication: {exc}",
             )
 
     async def verify_listing(self, offer: ChannelOffer) -> PublishResult:
-        if not offer.external_listing_id or offer.external_listing_id.startswith("sim-"):
+        if not offer.external_listing_id:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=offer.is_dry_run,
-                message="Aucune annonce réelle WooCommerce associée (publiez d'abord en mode Publication Réelle).",
+                message="Aucune annonce réelle WooCommerce associée (publiez d'abord le produit).",
             )
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=False,
                 message="WooCommerce non configuré.",
             )
         endpoint = self._endpoint(f"products/{offer.external_listing_id}")
@@ -930,7 +843,6 @@ class WooCommercePublisher(BasePublisher):
                     success=False,
                     channel=self.channel_name,
                     action="verify",
-                    is_dry_run=False,
                     endpoint=f"GET {endpoint}",
                     http_status=resp.status_code,
                     message=f"Vérification WooCommerce: {_extract_api_error(resp)}",
@@ -943,7 +855,6 @@ class WooCommercePublisher(BasePublisher):
                 success=True,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=False,
                 endpoint=f"GET {endpoint}",
                 http_status=resp.status_code,
                 external_listing_id=prod_id,
@@ -956,7 +867,6 @@ class WooCommercePublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=False,
                 endpoint=f"GET {endpoint}",
                 message=f"Erreur réseau vérification WooCommerce: {exc}",
             )
@@ -970,11 +880,10 @@ class MarketplaceApiPublisher(BasePublisher):
     def __init__(
         self,
         marketplace: Literal["ebay", "amazon"] = "ebay",
-        dry_run: bool = True,
         timeout: float = 25.0,
         config_overrides: Optional[dict[str, str]] = None,
     ) -> None:
-        super().__init__(dry_run=dry_run, timeout=timeout)
+        super().__init__(timeout=timeout)
         if marketplace not in ("ebay", "amazon"):
             raise ValueError(f"Marketplace non supportée : {marketplace}")
         self.marketplace: Literal["ebay", "amazon"] = marketplace
@@ -1006,12 +915,12 @@ class MarketplaceApiPublisher(BasePublisher):
         )
 
     def _ebay_base_url(self) -> str:
-        env = self._cfg("EBAY_ENV", "sandbox").lower()
+        env = self._cfg("EBAY_ENV", "production").lower()
         return "https://api.ebay.com" if env == "production" else "https://api.sandbox.ebay.com"
 
     def _amazon_base_url(self) -> str:
         region = self._cfg("AMAZON_REGION", "eu").lower()
-        sandbox = self._cfg("AMAZON_SANDBOX", "true").lower() == "true"
+        sandbox = self._cfg("AMAZON_SANDBOX", "false").lower() == "true"
         hosts = {
             "na": "sellingpartnerapi-na.amazon.com",
             "eu": "sellingpartnerapi-eu.amazon.com",
@@ -1121,7 +1030,7 @@ class MarketplaceApiPublisher(BasePublisher):
     def _ebay_listing_url(self, listing_id: str) -> str:
         if not listing_id:
             return ""
-        if self._cfg("EBAY_ENV", "sandbox").lower() != "production":
+        if self._cfg("EBAY_ENV", "production").lower() != "production":
             return f"https://www.sandbox.ebay.com/itm/{listing_id}"
         domains = {
             "EBAY_FR": "www.ebay.fr",
@@ -1274,7 +1183,6 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=False,
                 channel=self.channel_name,
                 action="publish",
-                is_dry_run=self.dry_run,
                 message=validation.error_summary,
             )
 
@@ -1288,26 +1196,12 @@ class MarketplaceApiPublisher(BasePublisher):
         inv_payload, offer_payload = self._build_ebay_payloads(product)
         combined_payload = {"inventoryItem": inv_payload, "offer": offer_payload}
 
-        if self.dry_run:
-            fake_offer_id = offer.external_listing_id if offer and offer.external_listing_id else f"sim-ebay-{uuid.uuid4().hex[:8]}"
-            return PublishResult(
-                success=True,
-                channel="ebay",
-                action="publish",
-                is_dry_run=True,
-                external_listing_id=fake_offer_id,
-                external_inventory_id=product.sku,
-                external_url="",
-                message="[SIMULATION] Pipeline eBay Inventory API prêt (createOrReplaceInventoryItem -> createOffer -> publishOffer)",
-                payload_sent=combined_payload,
-            )
 
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel="ebay",
                 action="publish",
-                is_dry_run=False,
                 message="eBay non configuré : renseignez EBAY_CLIENT_ID, EBAY_CLIENT_SECRET et EBAY_REFRESH_TOKEN.",
                 payload_sent=combined_payload,
             )
@@ -1331,7 +1225,6 @@ class MarketplaceApiPublisher(BasePublisher):
                         success=False,
                         channel="ebay",
                         action="publish",
-                        is_dry_run=False,
                         message=resolve_err,
                         payload_sent=combined_payload,
                     )
@@ -1347,14 +1240,13 @@ class MarketplaceApiPublisher(BasePublisher):
                         success=False,
                         channel="ebay",
                         action="publish",
-                        is_dry_run=False,
                         http_status=r1.status_code,
                         message=f"eBay createOrReplaceInventoryItem: {_extract_api_error(r1)}",
                         payload_sent=combined_payload,
                     )
 
                 # Etape 2 : createOffer (ou updateOffer si deja existant)
-                offer_id = offer.external_listing_id if offer and offer.external_listing_id and not offer.external_listing_id.startswith("sim-") else ""
+                offer_id = offer.external_listing_id if offer and offer.external_listing_id else ""
                 if offer_id:
                     r2 = await client.put(
                         f"{base}/sell/inventory/v1/offer/{offer_id}",
@@ -1373,7 +1265,6 @@ class MarketplaceApiPublisher(BasePublisher):
                         success=False,
                         channel="ebay",
                         action="publish",
-                        is_dry_run=False,
                         http_status=r2.status_code,
                         message=f"eBay createOffer: {_extract_api_error(r2)}",
                         payload_sent=combined_payload,
@@ -1392,7 +1283,6 @@ class MarketplaceApiPublisher(BasePublisher):
                         success=False,
                         channel="ebay",
                         action="publish",
-                        is_dry_run=False,
                         http_status=r3.status_code,
                         message=f"eBay publishOffer: {_extract_api_error(r3)}",
                         payload_sent=combined_payload,
@@ -1404,7 +1294,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=True,
                     channel="ebay",
                     action="publish",
-                    is_dry_run=False,
                     http_status=r3.status_code,
                     external_listing_id=offer_id,
                     external_inventory_id=product.sku,
@@ -1418,7 +1307,6 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=False,
                 channel="ebay",
                 action="publish",
-                is_dry_run=False,
                 message=f"Erreur eBay API: {exc}",
                 payload_sent=combined_payload,
             )
@@ -1430,26 +1318,12 @@ class MarketplaceApiPublisher(BasePublisher):
         seller_id = self._cfg("AMAZON_SELLER_ID")
         marketplace_id = self._cfg("AMAZON_MARKETPLACE_ID", "A13V1IB3VIYZZH")
 
-        if self.dry_run:
-            fake_id = offer.external_listing_id if offer and offer.external_listing_id else f"sim-amz-{uuid.uuid4().hex[:8]}"
-            return PublishResult(
-                success=True,
-                channel="amazon",
-                action="publish",
-                is_dry_run=True,
-                external_listing_id=fake_id,
-                external_inventory_id=product.sku,
-                external_url="",
-                message="[SIMULATION] Offre Amazon SP-API prête (PUT /listings/2021-08-01/items/{sellerId}/{sku})",
-                payload_sent=payload,
-            )
 
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel="amazon",
                 action="publish",
-                is_dry_run=False,
                 message="Amazon SP-API non configuré : renseignez AMAZON_SELLER_ID et les identifiants LWA.",
                 payload_sent=payload,
             )
@@ -1477,7 +1351,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=False,
                     channel="amazon",
                     action="publish",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"Amazon SP-API: {_extract_api_error(resp)}",
                     payload_sent=payload,
@@ -1491,7 +1364,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=False,
                     channel="amazon",
                     action="publish",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"Amazon SP-API rejeté: {err_txt or 'INVALID'}",
                     payload_sent=payload,
@@ -1524,7 +1396,6 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=True,
                 channel="amazon",
                 action="publish",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=submission_id,
                 external_inventory_id=product.sku,
@@ -1538,7 +1409,6 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=False,
                 channel="amazon",
                 action="publish",
-                is_dry_run=False,
                 message=f"Erreur Amazon SP-API: {exc}",
                 payload_sent=payload,
             )
@@ -1561,22 +1431,11 @@ class MarketplaceApiPublisher(BasePublisher):
                     }
                 ]
             }
-            if self.dry_run or offer.external_listing_id.startswith("sim-"):
-                return PublishResult(
-                    success=True,
-                    channel="ebay",
-                    action="stock_sync",
-                    is_dry_run=True,
-                    external_listing_id=offer.external_listing_id,
-                    message=f"[SIMULATION] Stock ({product.stock}) & prix ({product.sell_price:.2f} €) synchronisés sur eBay.",
-                    payload_sent=payload,
-                )
             if not self.is_configured:
                 return PublishResult(
                     success=False,
                     channel="ebay",
                     action="stock_sync",
-                    is_dry_run=False,
                     message="eBay non configuré.",
                 )
             try:
@@ -1592,7 +1451,6 @@ class MarketplaceApiPublisher(BasePublisher):
                         success=False,
                         channel="ebay",
                         action="stock_sync",
-                        is_dry_run=False,
                         http_status=resp.status_code,
                         message=f"eBay sync: {_extract_api_error(resp)}",
                     )
@@ -1600,7 +1458,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=True,
                     channel="ebay",
                     action="stock_sync",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     external_listing_id=offer.external_listing_id,
                     message=f"Stock eBay mis à jour ({product.stock})",
@@ -1611,7 +1468,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=False,
                     channel="ebay",
                     action="stock_sync",
-                    is_dry_run=False,
                     message=f"Erreur eBay sync: {exc}",
                 )
 
@@ -1646,22 +1502,11 @@ class MarketplaceApiPublisher(BasePublisher):
                 },
             ],
         }
-        if self.dry_run or offer.external_listing_id.startswith("sim-"):
-            return PublishResult(
-                success=True,
-                channel="amazon",
-                action="stock_sync",
-                is_dry_run=True,
-                external_listing_id=offer.external_listing_id,
-                message=f"[SIMULATION] Stock ({product.stock}) & prix ({product.sell_price:.2f} €) PATCHés sur Amazon SP-API.",
-                payload_sent=patch_payload,
-            )
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel="amazon",
                 action="stock_sync",
-                is_dry_run=False,
                 message="Amazon SP-API non configuré.",
             )
         try:
@@ -1679,7 +1524,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=False,
                     channel="amazon",
                     action="stock_sync",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"Amazon sync: {_extract_api_error(resp)}",
                 )
@@ -1687,7 +1531,6 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=True,
                 channel="amazon",
                 action="stock_sync",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=offer.external_listing_id,
                 message=f"Stock Amazon SP-API mis à jour ({product.stock})",
@@ -1698,27 +1541,24 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=False,
                 channel="amazon",
                 action="stock_sync",
-                is_dry_run=False,
                 message=f"Erreur Amazon sync: {exc}",
             )
 
     async def unpublish_listing(self, offer: ChannelOffer) -> PublishResult:
         if self.marketplace == "ebay":
-            if self.dry_run or not offer.external_listing_id or offer.external_listing_id.startswith("sim-"):
+            if not offer.external_listing_id:
                 return PublishResult(
                     success=True,
                     channel="ebay",
                     action="unpublish",
-                    is_dry_run=True,
                     external_listing_id=offer.external_listing_id,
-                    message="[SIMULATION] Offre retirée sur eBay (withdrawOffer).",
+                    message="Aucune offre eBay à retirer (pas d'identifiant distant).",
                 )
             if not self.is_configured:
                 return PublishResult(
                     success=False,
                     channel="ebay",
                     action="unpublish",
-                    is_dry_run=False,
                     message="eBay non configuré.",
                 )
             try:
@@ -1733,7 +1573,6 @@ class MarketplaceApiPublisher(BasePublisher):
                         success=False,
                         channel="ebay",
                         action="unpublish",
-                        is_dry_run=False,
                         http_status=resp.status_code,
                         message=f"eBay withdraw: {_extract_api_error(resp)}",
                     )
@@ -1741,7 +1580,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=True,
                     channel="ebay",
                     action="unpublish",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     external_listing_id=offer.external_listing_id,
                     message="Annonce retirée sur eBay.",
@@ -1751,26 +1589,23 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=False,
                     channel="ebay",
                     action="unpublish",
-                    is_dry_run=False,
                     message=f"Erreur eBay withdraw: {exc}",
                 )
 
         # Amazon SP-API DELETE
-        if self.dry_run or not offer.external_listing_id or offer.external_listing_id.startswith("sim-"):
+        if not offer.external_listing_id:
             return PublishResult(
                 success=True,
                 channel="amazon",
                 action="unpublish",
-                is_dry_run=True,
                 external_listing_id=offer.external_listing_id,
-                message="[SIMULATION] Offre supprimée sur Amazon SP-API (DELETE Listings Items).",
+                message="Aucune offre Amazon à retirer (pas d'identifiant distant).",
             )
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel="amazon",
                 action="unpublish",
-                is_dry_run=False,
                 message="Amazon SP-API non configuré.",
             )
         try:
@@ -1789,7 +1624,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=False,
                     channel="amazon",
                     action="unpublish",
-                    is_dry_run=False,
                     http_status=resp.status_code,
                     message=f"Amazon DELETE: {_extract_api_error(resp)}",
                 )
@@ -1797,7 +1631,6 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=True,
                 channel="amazon",
                 action="unpublish",
-                is_dry_run=False,
                 http_status=resp.status_code,
                 external_listing_id=offer.external_listing_id,
                 message="Offre retirée sur Amazon SP-API.",
@@ -1807,25 +1640,22 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=False,
                 channel="amazon",
                 action="unpublish",
-                is_dry_run=False,
                 message=f"Erreur Amazon DELETE: {exc}",
             )
 
     async def verify_listing(self, offer: ChannelOffer) -> PublishResult:
-        if not offer.external_listing_id or offer.external_listing_id.startswith("sim-"):
+        if not offer.external_listing_id:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=offer.is_dry_run,
-                message=f"Aucune annonce réelle {self.channel_name.upper()} associée (publiez d'abord en mode Publication Réelle).",
+                message=f"Aucune annonce réelle {self.channel_name.upper()} associée (publiez d'abord le produit).",
             )
         if not self.is_configured:
             return PublishResult(
                 success=False,
                 channel=self.channel_name,
                 action="verify",
-                is_dry_run=False,
                 message=f"{self.channel_name.upper()} non configuré.",
             )
 
@@ -1843,7 +1673,6 @@ class MarketplaceApiPublisher(BasePublisher):
                         success=False,
                         channel="ebay",
                         action="verify",
-                        is_dry_run=False,
                         endpoint=f"GET {endpoint}",
                         http_status=resp.status_code,
                         message=f"Vérification eBay: {_extract_api_error(resp)}",
@@ -1855,7 +1684,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=True,
                     channel="ebay",
                     action="verify",
-                    is_dry_run=False,
                     endpoint=f"GET {endpoint}",
                     http_status=resp.status_code,
                     external_listing_id=offer.external_listing_id,
@@ -1868,7 +1696,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=False,
                     channel="ebay",
                     action="verify",
-                    is_dry_run=False,
                     endpoint=f"GET {endpoint}",
                     message=f"Erreur vérification eBay: {exc}",
                 )
@@ -1891,7 +1718,6 @@ class MarketplaceApiPublisher(BasePublisher):
                     success=False,
                     channel="amazon",
                     action="verify",
-                    is_dry_run=False,
                     endpoint=f"GET {endpoint}",
                     http_status=resp.status_code,
                     message=f"Vérification Amazon SP-API: {_extract_api_error(resp)}",
@@ -1905,7 +1731,6 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=True,
                 channel="amazon",
                 action="verify",
-                is_dry_run=False,
                 endpoint=f"GET {endpoint}",
                 http_status=resp.status_code,
                 external_listing_id=offer.external_listing_id,
@@ -1918,7 +1743,6 @@ class MarketplaceApiPublisher(BasePublisher):
                 success=False,
                 channel="amazon",
                 action="verify",
-                is_dry_run=False,
                 endpoint=f"GET {endpoint}",
                 message=f"Erreur vérification Amazon SP-API: {exc}",
             )
@@ -1926,7 +1750,6 @@ class MarketplaceApiPublisher(BasePublisher):
 
 def build_publisher(
     channel: str,
-    dry_run: bool,
     channel_configs: Optional[dict[str, dict[str, str]]] = None,
 ) -> BasePublisher:
     """Fabrique le publisher adapte au canal avec configuration .env + surcharges UI."""
@@ -1937,19 +1760,16 @@ def build_publisher(
             store_domain=cfg.get("SHOPIFY_STORE_DOMAIN"),
             access_token=cfg.get("SHOPIFY_ACCESS_TOKEN"),
             api_version=cfg.get("SHOPIFY_API_VERSION"),
-            dry_run=dry_run,
         )
     if channel == "woocommerce":
         return WooCommercePublisher(
             site_url=cfg.get("WOOCOMMERCE_SITE_URL"),
             consumer_key=cfg.get("WOOCOMMERCE_CONSUMER_KEY"),
             consumer_secret=cfg.get("WOOCOMMERCE_CONSUMER_SECRET"),
-            dry_run=dry_run,
         )
     if channel in ("ebay", "amazon"):
         return MarketplaceApiPublisher(
             marketplace=channel,
-            dry_run=dry_run,
             config_overrides=cfg,
         )
     raise ValueError(f"Canal inconnu : {channel}")

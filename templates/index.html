@@ -72,14 +72,6 @@
       background: rgba(255, 255, 255, .2);
     }
 
-    /* Bascule simulation / réel */
-    .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
-    .seg-btn { padding: .4rem .85rem; font-size: 13px; color: var(--muted); background: #fff; cursor: pointer; }
-    .seg-btn + .seg-btn { border-left: 1px solid var(--line); }
-    .seg-btn:hover { background: #f1f1f1; }
-    .seg-btn.active { background: var(--ink); color: #fff; }
-    .seg-btn.active-live { background: var(--danger); color: #fff; }
-
     /* Filtres */
     .chip {
       padding: .3rem .7rem; font-size: 13px; color: var(--muted);
@@ -148,16 +140,6 @@
       <div class="max-w-[1400px] mx-auto px-6 py-3 flex flex-wrap items-center justify-between gap-4">
         <span class="text-lg font-semibold">OmniMargin Publisher</span>
 
-        <!-- Mode simulation / publication réelle -->
-        <div class="seg" role="group" aria-label="Mode d'exécution">
-          <button type="button" onclick="setDryRun(true)" class="seg-btn {{ 'active' if settings.dry_run else '' }}">
-            Simulation
-          </button>
-          <button type="button" onclick="setDryRun(false)" class="seg-btn {{ 'active-live' if not settings.dry_run else '' }}">
-            Publication réelle
-          </button>
-        </div>
-
         <!-- État des connexions API -->
         <div class="hidden xl:flex items-center gap-1">
           {% for ch in ['shopify', 'woocommerce', 'ebay', 'amazon'] %}
@@ -208,13 +190,8 @@
       <div class="border-t border-line bg-surface px-6 py-2">
         <div class="max-w-[1400px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-muted">
           <div class="flex items-center gap-2">
-            {% if settings.dry_run %}
-              <span class="text-ink font-medium">Mode simulation.</span>
-              <span>Les publications sont validées mais rien n'est envoyé aux boutiques.</span>
-            {% else %}
-              <span class="badge badge-err">Publication réelle</span>
-              <span class="text-ink">Les actions sont exécutées directement sur les boutiques et marketplaces.</span>
-            {% endif %}
+            <span class="text-ink font-medium">Publication réelle.</span>
+            <span>Les actions sont exécutées directement sur les boutiques et marketplaces.</span>
           </div>
           <div class="flex xl:hidden items-center gap-3">
             {% for ch in ['shopify', 'woocommerce', 'ebay', 'amazon'] %}
@@ -259,6 +236,16 @@
             <input type="file" accept=".csv" class="hidden" onchange="uploadCsv(this)" />
           </label>
           <button type="button" onclick="openJsonFeedModal()" class="btn">Flux JSON fournisseur</button>
+        </div>
+        <div class="w-full flex flex-wrap items-center gap-2 pt-2 border-t border-line">
+          <span class="text-sm text-muted mr-2">Récupération automatique :</span>
+          <button type="button" onclick="openSuppliersModal('{{ suppliers[0].key }}')" class="btn">Sources de produits</button>
+          <button type="button" id="sync-now-btn" onclick="syncSuppliersNow()" class="btn btn-primary">Synchroniser maintenant</button>
+          {% for sup in suppliers %}
+          <span class="inline-flex items-center gap-1.5 text-xs text-muted" title="{{ sup.message }}">
+            <span class="dot {{ 'dot-ok' if sup.configured and sup.ok else ('dot-err' if sup.configured else '') }}"></span>{{ sup.label }}
+          </span>
+          {% endfor %}
         </div>
       </section>
 
@@ -494,16 +481,6 @@
                     <span class="{{ 'text-muted' if p.stock > 0 else 'text-danger font-medium' }}">
                       {{ p.stock }} en stock
                     </span>
-                    {% if p.stock > 0 and p.status == 'Publié' %}
-                    <button
-                      type="button"
-                      onclick="simulateOutOfStock({{ p.id }})"
-                      title="Tester la protection rupture (stock = 0)"
-                      class="text-xs text-muted underline hover:text-ink"
-                    >
-                      Simuler une rupture
-                    </button>
-                    {% endif %}
                   </div>
                 </td>
 
@@ -585,7 +562,7 @@
                     <span class="badge">Brouillon</span>
                   {% endif %}
 
-                  {% set live_offers = p.offers | selectattr('external_url') | rejectattr('is_dry_run') | selectattr('status', 'equalto', 'Publié') | list %}
+                  {% set live_offers = p.offers | selectattr('external_url') | selectattr('status', 'equalto', 'Publié') | list %}
                   {% if live_offers %}
                   <div class="mt-2 flex flex-wrap gap-1.5">
                     {% for off in live_offers %}
@@ -979,6 +956,61 @@
       </div>
     </div>
 
+    <!-- Modale : sources de produits (récupération automatique) -->
+    <div id="suppliers-modal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+      <div class="modal-box max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div class="flex items-start justify-between border-b border-line pb-4">
+          <div>
+            <h3 class="text-lg font-semibold">Sources de produits</h3>
+            <p class="text-sm text-muted mt-1">Les produits, prix et stocks sont récupérés automatiquement chez les sources configurées.</p>
+          </div>
+          <button type="button" onclick="closeSuppliersModal()" class="btn btn-sm">Fermer</button>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 border-b border-line pb-4">
+          {% for sup in suppliers %}
+          <button type="button" id="sup-tab-{{ sup.key }}" onclick="switchSupplierTab('{{ sup.key }}')" class="chip">{{ sup.label }}</button>
+          {% endfor %}
+        </div>
+
+        {% for sup in suppliers %}
+        <form id="sup-form-{{ sup.key }}" onsubmit="saveSupplier(event, '{{ sup.key }}')" class="hidden space-y-3">
+          <p class="panel text-xs text-muted px-3 py-2">
+            {{ sup.label }} : {{ sup.message }}
+            {% if sup.last_sync_at %}({{ sup.last_sync_at.strftime('%d.%m %H:%M UTC') }}){% endif %}
+          </p>
+          {% for f in sup.fields %}
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-sm">{{ f.label }}</label>
+              {% if f.has_value %}
+              <span class="badge badge-ok">Actif{% if f.masked_preview %} ({{ f.masked_preview }}){% endif %}</span>
+              {% else %}
+              <span class="badge">Vide</span>
+              {% endif %}
+            </div>
+            <input
+              type="text"
+              name="{{ f.key }}"
+              value="{{ f.display_value }}"
+              placeholder="{% if f.is_secret and f.has_value %}Clé enregistrée, collez pour remplacer{% else %}{{ f.key }}{% endif %}"
+              autocomplete="off"
+              class="field mono"
+            />
+          </div>
+          {% endfor %}
+          <div class="flex items-center justify-between gap-2 pt-4 border-t border-line">
+            <button type="button" onclick="clearSupplier('{{ sup.key }}')" class="btn btn-danger">Effacer {{ sup.label }}</button>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="closeSuppliersModal()" class="btn">Annuler</button>
+              <button type="submit" class="btn btn-primary">Enregistrer et tester</button>
+            </div>
+          </div>
+        </form>
+        {% endfor %}
+      </div>
+    </div>
+
     <!-- Modale : flux JSON fournisseur -->
     <div id="json-feed-modal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
       <div class="modal-box max-w-lg w-full p-6 space-y-5">
@@ -1068,19 +1100,6 @@
         throw new Error(data.detail || 'Erreur serveur');
       }
       return data;
-    }
-
-    async function setDryRun(dryRun) {
-      await apiRequest('/api/settings/mode', {
-        method: 'POST',
-        body: JSON.stringify({ dry_run: dryRun }),
-      });
-      await refreshShell(
-        dryRun
-          ? 'Mode simulation activé.'
-          : 'Mode publication réelle activé : les appels API sont envoyés directement.',
-        !dryRun
-      );
     }
 
     async function saveAutoSettings(event) {
@@ -1183,11 +1202,65 @@
       );
     }
 
-    async function simulateOutOfStock(productId) {
-      const res = await apiRequest(`/api/products/${productId}/simulate-out-of-stock`, { method: 'POST' });
-      await refreshShell(
-        `Rupture simulée : ${res.protection.protected_products} produit(s) protégé(s).`
-      );
+    function openSuppliersModal(key) {
+      document.getElementById('suppliers-modal').classList.remove('hidden');
+      switchSupplierTab(key);
+    }
+
+    function closeSuppliersModal() {
+      document.getElementById('suppliers-modal').classList.add('hidden');
+    }
+
+    function switchSupplierTab(key) {
+      document.querySelectorAll('[id^="sup-form-"]').forEach((form) => {
+        form.classList.toggle('hidden', form.id !== `sup-form-${key}`);
+      });
+      document.querySelectorAll('[id^="sup-tab-"]').forEach((btn) => {
+        btn.className = btn.id === `sup-tab-${key}` ? 'chip active' : 'chip';
+      });
+    }
+
+    async function saveSupplier(event, key) {
+      event.preventDefault();
+      const values = {};
+      for (const el of event.target.querySelectorAll('input[name]')) {
+        values[el.name] = el.value;
+      }
+      try {
+        const res = await apiRequest(`/api/suppliers/${key}`, {
+          method: 'POST',
+          body: JSON.stringify({ values, clear: false }),
+        });
+        closeSuppliersModal();
+        await refreshShell(`${key} : ${res.message}`, !res.connected);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function clearSupplier(key) {
+      await apiRequest(`/api/suppliers/${key}`, {
+        method: 'POST',
+        body: JSON.stringify({ values: {}, clear: true }),
+      });
+      closeSuppliersModal();
+      await refreshShell(`${key} : configuration effacée.`);
+    }
+
+    async function syncSuppliersNow() {
+      const btn = document.getElementById('sync-now-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Synchronisation en cours…'; }
+      try {
+        const r = await apiRequest('/api/suppliers/sync', { method: 'POST' });
+        const failed = Object.values(r.sources).filter((x) => !x.ok).length;
+        await refreshShell(
+          `Synchronisation terminée : ${r.imported} produit(s), ${r.created} nouveau(x), ${r.auto_published} publié(s) automatiquement, ${r.offers_updated} annonce(s) mise(s) à jour${failed ? `, ${failed} source(s) en échec` : ''}.`,
+          failed > 0
+        );
+      } catch (err) {
+        showToast(err.message, true);
+        if (btn) { btn.disabled = false; btn.textContent = 'Synchroniser maintenant'; }
+      }
     }
 
     function openApiModal(channel = 'shopify') {
@@ -1321,7 +1394,7 @@
 
         const linksContainer = document.getElementById('detail-live-links');
         linksContainer.innerHTML = '';
-        const liveOffers = (p.offers || []).filter((o) => !o.is_dry_run && o.external_url && o.status === 'Publié');
+        const liveOffers = (p.offers || []).filter((o) => o.external_url && o.status === 'Publié');
         if (liveOffers.length > 0) {
           liveOffers.forEach((o) => {
             const a = document.createElement('a');
