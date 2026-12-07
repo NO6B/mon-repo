@@ -14,6 +14,8 @@ cp .env.example .env             # puis renseignez vos clés (ou saisissez-les d
 python main.py
 ```
 
+Ou, plus simple : double-cliquez sur `lancer.bat` (Windows) ou lancez `./lancer.sh` (macOS/Linux) : le script fait tout et ouvre le site.
+
 Ouvrez http://127.0.0.1:8000. Lancez les tests avec `pytest`.
 
 ## Récupération automatique des produits
