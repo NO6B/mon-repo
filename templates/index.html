@@ -149,10 +149,9 @@
       background: var(--blue); color: #fff;
     }
     .step-num.done { background: #fff; color: var(--blue); border: 2px solid var(--blue); }
-    details.guide > summary { list-style: none; cursor: pointer; }
-    details.guide > summary::-webkit-details-marker { display: none; }
-    details.guide[open] .chev { transform: rotate(180deg); }
-    .chev { transition: transform 150ms; }
+    .welcome-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--blue-line); transition: all 150ms; }
+    .welcome-dot.on { width: 24px; background: var(--blue); }
+    .tip { background: var(--blue-soft); border: 1px solid var(--blue-line); border-radius: 12px; color: var(--blue-dark); }
   </style>
 </head>
 <body class="min-h-screen">
@@ -194,7 +193,7 @@
             <span>Publier les produits prêts</span>
             <span class="count">{{ stats.ready }}</span>
           </button>
-          <button type="button" onclick="openGuide()" class="btn">Aide</button>
+          <button type="button" onclick="openWelcome()" class="btn">Aide</button>
           <button
             type="button"
             onclick="openApiModal('shopify')"
@@ -247,8 +246,11 @@
       {% set any_channel = (connections.values() | selectattr('connected') | list | length) > 0 %}
       {% set any_source = (suppliers | selectattr('configured') | list | length) > 0 %}
       <section class="card overflow-hidden">
-        <div class="bg-surface border-b border-line px-6 py-5">
+        <div class="bg-surface px-6 py-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-base font-bold">Pour démarrer</h2>
+          <button type="button" onclick="openWelcome()" class="btn btn-sm">Revoir la visite guidée</button>
+          </div>
           <p class="text-sm text-muted mt-1">Quatre étapes, dans l'ordre. Les cercles se remplissent tout seuls quand c'est fait.</p>
           <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 mt-4">
             <div class="card p-4 flex gap-3">
@@ -285,84 +287,6 @@
           </div>
         </div>
 
-        <details id="guide" class="guide" {{ 'open' if stats.total == 0 else '' }} ontoggle="guideOpen = this.open">
-          <summary class="px-6 py-4 flex items-center justify-between gap-4">
-            <span class="font-semibold">Comment ça marche et comment l'utiliser</span>
-            <svg class="chev w-4 h-4 text-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"></path></svg>
-          </summary>
-          <div class="px-6 pb-6 pt-1 grid grid-cols-1 lg:grid-cols-2 gap-8 text-sm leading-relaxed">
-            <div class="space-y-5">
-              <div>
-                <h3 class="font-bold text-brand">À quoi sert ce site</h3>
-                <p class="mt-1 text-muted">
-                  Il récupère des produits chez vos fournisseurs, calcule ce que chaque vente vous rapporte réellement
-                  (prix de vente moins achat, port, frais et commission de la plateforme), puis les publie sur vos boutiques et
-                  marketplaces. Il surveille aussi les stocks pour retirer une annonce dont le produit n'est plus disponible.
-                </p>
-                <p class="mt-2"><strong>Important :</strong> tout est réel. « Publier » crée vraiment l'annonce sur votre boutique.</p>
-              </div>
-              <div>
-                <h3 class="font-bold text-brand">Utilisation pas à pas</h3>
-                <ol class="mt-1 space-y-2 list-decimal pl-5">
-                  <li><strong>Clés API</strong> (en haut à droite) : une fenêtre par plateforme. Collez vos clés puis « Enregistrer et tester ». Un point <span class="badge badge-ok">bleu</span> dans l'en-tête veut dire « connecté », un point rouge « problème » (survolez-le pour lire la raison).</li>
-                  <li><strong>Sources de produits</strong> : renseignez la clé de votre fournisseur. Vous pouvez aussi importer un fichier avec « Importer un CSV », ou ajouter un produit à la main.</li>
-                  <li><strong>Synchroniser</strong> : les produits arrivent en « Brouillon ». Rien n'est publié tant que vous ne le décidez pas (sauf si l'auto-publication est active).</li>
-                  <li><strong>Vérifiez</strong> chaque ligne : le prix de vente (modifiable directement), le profit net, l'EAN et les canaux cochés.</li>
-                  <li><strong>Publiez</strong> avec « Publier » sur une ligne, ou « Publier les produits prêts » en haut pour tout envoyer d'un coup.</li>
-                </ol>
-              </div>
-              <div>
-                <h3 class="font-bold text-brand">Publication automatique</h3>
-                <p class="mt-1 text-muted">
-                  Dans « Règles de diffusion automatique », cochez la publication automatique : tout produit dont la marge nette
-                  dépasse la marge minimale et dont l'EAN est valide est publié seul sur les canaux par défaut. Elle est
-                  désactivée au départ. Activez-la seulement quand vos réglages vous conviennent.
-                </p>
-              </div>
-            </div>
-
-            <div class="space-y-5">
-              <div>
-                <h3 class="font-bold text-brand">Lire le tableau</h3>
-                <ul class="mt-1 space-y-1.5 text-muted">
-                  <li><strong class="text-ink">Coût</strong> : achat + port et frais.</li>
-                  <li><strong class="text-ink">Prix de vente</strong> : calculé d'après la marge cible pour un nouveau produit. Vous pouvez le modifier directement dans la case.</li>
-                  <li><strong class="text-ink">Profit net</strong> : ce qu'il vous reste après tous les coûts et la commission. Il est bleu quand la marge dépasse votre minimum, rouge s'il est négatif.</li>
-                  <li><strong class="text-ink">EAN</strong> : le code-barres. Il est obligatoire pour Amazon et eBay. Un champ rouge veut dire « manquant ».</li>
-                  <li><strong class="text-ink">Canaux</strong> : cochez où publier. La pastille indique l'état sur chaque canal.</li>
-                </ul>
-              </div>
-              <div>
-                <h3 class="font-bold text-brand">Les statuts</h3>
-                <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div class="panel px-3 py-2"><span class="badge">Brouillon</span> <span class="text-muted">importé, pas encore en ligne</span></div>
-                  <div class="panel px-3 py-2"><span class="badge badge-ok">Publié</span> <span class="text-muted">annonce en ligne</span></div>
-                  <div class="panel px-3 py-2"><span class="badge badge-err">Erreur API</span> <span class="text-muted">refusé : lisez le message sur la ligne</span></div>
-                  <div class="panel px-3 py-2"><span class="badge">En pause</span> <span class="text-muted">retiré suite à une rupture</span></div>
-                </div>
-              </div>
-              <div>
-                <h3 class="font-bold text-brand">Les réglages de marge</h3>
-                <ul class="mt-1 space-y-1.5 text-muted">
-                  <li><strong class="text-ink">Marge minimale</strong> : sous ce seuil, un produit n'est pas considéré « prêt ».</li>
-                  <li><strong class="text-ink">Marge cible</strong> : sert à calculer le prix de vente d'un nouveau produit.</li>
-                  <li><strong class="text-ink">Commission</strong> : le pourcentage prélevé par la plateforme.</li>
-                </ul>
-              </div>
-              <div>
-                <h3 class="font-bold text-brand">Protection rupture</h3>
-                <p class="mt-1 text-muted">
-                  Si le stock fournisseur tombe à zéro, l'annonce est automatiquement dépubliée (ou mise à stock 0, selon
-                  votre choix) pour éviter de vendre ce que vous ne pouvez pas livrer. Le bouton « Vérifier » lance le contrôle tout de suite.
-                </p>
-              </div>
-              <div class="panel px-4 py-3">
-                <strong>Un souci ?</strong> Le « Journal API et protection », en bas de page, garde chaque échange avec les
-                plateformes. Ouvrez « Voir la requête et la réponse HTTP » pour lire l'explication exacte du refus.
-              </div>
-            </div>
-          </div>
-        </details>
       </section>
 
       <!-- Titre et ajout de produits -->
@@ -1187,17 +1111,138 @@
     </div>
   </div>
 
+    <!-- Fenêtre d'accueil (visite guidée) : hors de #app-shell pour survivre aux rafraîchissements -->
+  <div id="welcome-modal" class="hidden fixed inset-0 z-[60] modal-backdrop flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+    <div class="modal-box max-w-2xl w-full overflow-hidden">
+      <div class="flex items-center justify-between px-6 pt-5">
+        <span class="text-sm font-semibold text-brand">Visite guidée · <span id="welcome-count">1/6</span></span>
+        <button type="button" onclick="closeWelcome()" class="btn btn-sm btn-ghost">Passer</button>
+      </div>
+      <div class="px-6 pt-4 pb-2 min-h-[330px]">
+        <div class="welcome-slide " data-slide="0">
+          <h3 id="welcome-title" class="text-2xl font-bold tracking-tight">Bienvenue sur OmniMargin Publisher</h3>
+          <p class="text-muted mt-2">Ce site vous fait gagner du temps : il trouve les produits, calcule votre vraie marge et les met en vente pour vous.</p>
+          <ul class="mt-4 space-y-2.5">
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Il <b>récupère automatiquement</b> des produits chez vos fournisseurs.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Il calcule ce que chaque vente vous rapporte vraiment (achat, port, frais, commission).</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Il <b>publie</b> les produits sur Shopify, WooCommerce, eBay et Amazon.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Il surveille les stocks pour retirer ce qui n'est plus disponible.</span></li>
+          </ul>
+          <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Tout est réel : quand vous cliquez sur « Publier », l'annonce est vraiment créée sur votre boutique.</div>
+        </div>
+        <div class="welcome-slide hidden" data-slide="1">
+          <h3 id="welcome-title-1" class="text-2xl font-bold tracking-tight">1. Connectez vos boutiques</h3>
+          <p class="text-muted mt-2">Le site a besoin de vos clés pour publier à votre place.</p>
+          <ul class="mt-4 space-y-2.5">
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Cliquez sur <b>Clés API</b> en haut à droite.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Choisissez la plateforme (Shopify, WooCommerce, eBay ou Amazon) et collez vos clés.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Cliquez sur <b>Enregistrer et tester</b> : le point dans l'en-tête devient blanc si la connexion marche, rouge sinon.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Vous pouvez ne connecter qu'une seule boutique pour commencer.</span></li>
+          </ul>
+          <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Survolez un point rouge avec la souris pour lire la raison du problème.</div>
+        </div>
+        <div class="welcome-slide hidden" data-slide="2">
+          <h3 id="welcome-title-2" class="text-2xl font-bold tracking-tight">2. Ajoutez vos produits</h3>
+          <p class="text-muted mt-2">Trois façons d'avoir des produits dans le tableau.</p>
+          <ul class="mt-4 space-y-2.5">
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Sources de produits</b> : entrez la clé de BigBuy ou de CJ Dropshipping, ou l'adresse d'un flux (JSON ou CSV). Les produits arrivent ensuite tout seuls, toutes les 30 minutes.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Importer un CSV</b> : envoyez un fichier depuis votre ordinateur.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Ajouter un produit</b> : saisie à la main, un par un.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Le bouton <b>Synchroniser maintenant</b> lance la récupération tout de suite.</span></li>
+          </ul>
+          <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Les produits importés sont en « Brouillon » : rien n'est publié sans votre accord.</div>
+        </div>
+        <div class="welcome-slide hidden" data-slide="3">
+          <h3 id="welcome-title-3" class="text-2xl font-bold tracking-tight">3. Vérifiez le tableau</h3>
+          <p class="text-muted mt-2">Chaque ligne est un produit. Contrôlez-la avant de publier.</p>
+          <ul class="mt-4 space-y-2.5">
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Prix de vente</b> : modifiable directement dans la case.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Profit net</b> : ce qu'il vous reste après tous les coûts. En bleu quand la marge est suffisante, en rouge s'il est négatif.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>EAN</b> : le code-barres, obligatoire pour Amazon et eBay. Un champ rouge veut dire « manquant ».</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Canaux</b> : cochez les boutiques où vous voulez publier ce produit.</span></li>
+          </ul>
+          <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Les filtres au-dessus du tableau permettent de ne voir que les brouillons, les publiés ou les erreurs.</div>
+        </div>
+        <div class="welcome-slide hidden" data-slide="4">
+          <h3 id="welcome-title-4" class="text-2xl font-bold tracking-tight">4. Publiez</h3>
+          <p class="text-muted mt-2">Quand une ligne vous convient, mettez-la en ligne.</p>
+          <ul class="mt-4 space-y-2.5">
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Publier</b> sur une ligne : publie ce produit seul.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Publier les produits prêts</b> (en haut) : publie en une fois tous ceux qui respectent votre marge minimale.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Publication automatique</b> (dans les règles de diffusion) : publie sans rien demander dès que les conditions sont réunies. Elle est désactivée au départ.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Retirer</b> met une annonce hors ligne à tout moment.</span></li>
+          </ul>
+          <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Si une publication est refusée, le motif exact s'affiche en rouge sur la ligne.</div>
+        </div>
+        <div class="welcome-slide hidden" data-slide="5">
+          <h3 id="welcome-title-5" class="text-2xl font-bold tracking-tight">5. Le site veille pour vous</h3>
+          <p class="text-muted mt-2">Quelques protections tournent en arrière-plan.</p>
+          <ul class="mt-4 space-y-2.5">
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Protection rupture</b> : si le stock fournisseur tombe à zéro, l'annonce est dépubliée (ou mise à stock 0) pour ne rien vendre que vous ne pouvez pas livrer.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Prix et stock</b> : les changements chez le fournisseur sont répercutés sur vos annonces.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Journal</b> (en bas de page) : garde chaque échange avec les plateformes, pour comprendre un refus.</span></li>
+          </ul>
+          <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Vous pouvez rouvrir cette visite à tout moment avec le bouton « Aide » en haut.</div>
+        </div>
+      </div>
+      <div class="flex items-center justify-between gap-3 px-6 py-4 border-t border-line">
+        <button type="button" id="welcome-prev" onclick="welcomeStep(-1)" class="btn">Précédent</button>
+        <div id="welcome-dots" class="flex items-center gap-1.5"></div>
+        <button type="button" id="welcome-next" onclick="welcomeStep(1)" class="btn btn-primary">Suivant</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     let activeStatusFilter = 'all';
-    let guideOpen = null;
 
-    function openGuide() {
-      const g = document.getElementById('guide');
-      if (!g) return;
-      g.open = true;
-      guideOpen = true;
-      g.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // ----- Visite guidée (fenêtre d'accueil) -----
+    const WELCOME_KEY = 'omnimargin_welcome_seen';
+    let welcomeIndex = 0;
+
+    function welcomeRender() {
+      const slides = document.querySelectorAll('.welcome-slide');
+      slides.forEach((el, i) => el.classList.toggle('hidden', i !== welcomeIndex));
+      document.getElementById('welcome-count').textContent = `${welcomeIndex + 1}/${slides.length}`;
+      document.getElementById('welcome-prev').style.visibility = welcomeIndex === 0 ? 'hidden' : 'visible';
+      document.getElementById('welcome-next').textContent = welcomeIndex === slides.length - 1 ? 'Commencer' : 'Suivant';
+      document.getElementById('welcome-dots').innerHTML = Array.from(slides)
+        .map((_, i) => `<span class="welcome-dot ${i === welcomeIndex ? 'on' : ''}"></span>`)
+        .join('');
     }
+
+    function openWelcome() {
+      welcomeIndex = 0;
+      welcomeRender();
+      document.getElementById('welcome-modal').classList.remove('hidden');
+    }
+
+    function closeWelcome() {
+      document.getElementById('welcome-modal').classList.add('hidden');
+      try { localStorage.setItem(WELCOME_KEY, '1'); } catch (e) { /* stockage indisponible */ }
+    }
+
+    function welcomeStep(delta) {
+      const total = document.querySelectorAll('.welcome-slide').length;
+      const next = welcomeIndex + delta;
+      if (next >= total) { closeWelcome(); return; }
+      welcomeIndex = Math.max(0, next);
+      welcomeRender();
+    }
+
+    document.addEventListener('keydown', (e) => {
+      const modal = document.getElementById('welcome-modal');
+      if (!modal || modal.classList.contains('hidden')) return;
+      if (e.key === 'Escape') closeWelcome();
+      if (e.key === 'ArrowRight') welcomeStep(1);
+      if (e.key === 'ArrowLeft') welcomeStep(-1);
+    });
+
+    (function showWelcomeOnFirstVisit() {
+      let seen = false;
+      try { seen = localStorage.getItem(WELCOME_KEY) === '1'; } catch (e) { seen = false; }
+      if (!seen) openWelcome();
+    })();
 
     const CHANNEL_LABELS = {
       shopify: 'Shopify',
@@ -1234,8 +1279,6 @@
         swap: 'outerHTML'
       });
       applyTableFilters();
-      const g = document.getElementById('guide');
-      if (g && guideOpen !== null) g.open = guideOpen;
       if (toastMsg) {
         showToast(toastMsg, isError);
       }
