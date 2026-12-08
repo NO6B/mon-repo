@@ -167,10 +167,10 @@
  'csvfeed': {'level':'none','title':'Aucun compte à créer','steps':['Collez simplement l\'adresse (URL) du fichier CSV de votre fournisseur.']}
 } %}
 {% set cash = {
- 'shopify': ['none','Rien à avancer ici : publier est gratuit à part l\'abonnement Shopify. L\'argent des ventes est versé après quelques jours.'],
- 'woocommerce': ['none','Rien à avancer ici. L\'argent des ventes arrive selon votre prestataire de paiement (Stripe, PayPal…), souvent après quelques jours.'],
- 'ebay': ['none','Rien à avancer pour publier (frais seulement à la vente). L\'argent est versé après la vente, parfois après la livraison pour les nouveaux vendeurs.'],
- 'amazon': ['none','Rien à avancer pour publier (abonnement vendeur et commissions). L\'argent est versé par cycles, environ tous les 14 jours.'],
+ 'shopify': ['advance','Vous avancez l\'argent : le client paie, mais Shopify ne vous verse la vente qu\'après quelques jours, alors que le fournisseur est déjà payé. (Publier en lui-même est gratuit, hors abonnement.)'],
+ 'woocommerce': ['advance','Vous avancez l\'argent : la vente est versée selon votre prestataire (Stripe, PayPal…), souvent après quelques jours, alors que le fournisseur est déjà payé.'],
+ 'ebay': ['advance','Vous avancez l\'argent : eBay garde le paiement du client et ne vous le verse que plus tard (parfois après la livraison pour les nouveaux vendeurs), alors que le fournisseur est déjà payé.'],
+ 'amazon': ['advance','Vous avancez l\'argent : Amazon verse par cycles, environ tous les 14 jours, alors que le fournisseur est déjà payé.'],
  'bigbuy': ['advance','Vous avancez l\'argent : le fournisseur se paie à CHAQUE commande, avant que la plateforme ne vous ait versé la vente.'],
  'cj': ['advance','Vous avancez l\'argent : le fournisseur se paie à CHAQUE commande, avant que la plateforme ne vous ait versé la vente.'],
  'jsonfeed': ['advance','Vous avancez l\'argent dans la plupart des cas : le fournisseur derrière ce flux se paie en général à la commande. Vérifiez ses conditions.'],
@@ -1172,7 +1172,7 @@
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>WooCommerce</b> : un site WordPress avec WooCommerce en ligne, puis une clé API REST.</span></li>
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>eBay et Amazon</b> : compte vendeur validé, compte développeur, autorisation de l'application. Plus long, à faire en dernier.</span></li>
           </ul>
-          <div class="mt-4 px-4 py-3 text-sm rounded-xl" style="border:1px solid #b45309"><b>💸 Argent à avancer :</b> chez BigBuy, CJ et la plupart des flux, vous payez le fournisseur à chaque commande, AVANT que la plateforme vous verse la vente (quelques jours à 2 semaines). <b>✓ Rien à avancer :</b> publier et surveiller ne coûte rien. Astuce : si le client paie par PayPal, l'argent arrive souvent tout de suite dans votre solde et peut payer le fournisseur (les nouveaux comptes peuvent être bloqués un temps).</div>
+          <div class="mt-4 px-4 py-3 text-sm rounded-xl" style="border:1px solid #b45309"><b>💸 Argent à avancer :</b> chez BigBuy, CJ et la plupart des flux, vous payez le fournisseur à chaque commande, AVANT que la plateforme vous verse la vente (quelques jours à 2 semaines). <b>✓ Gratuit :</b> publier et surveiller ne coûte rien. Astuce : si le client paie par PayPal, l'argent arrive souvent tout de suite dans votre solde et peut payer le fournisseur (les nouveaux comptes peuvent être bloqués un temps).</div>
           <div class="tip mt-3 px-4 py-3 text-sm"><b>À savoir :</b> Le détail de chaque plateforme est rappelé en haut de sa fenêtre « Clés API » ou « Sources de produits ».</div>
         </div>
         <div class="welcome-slide hidden" data-slide="2">
