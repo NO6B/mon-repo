@@ -395,3 +395,27 @@ def test_optional_password_protection(isolated_db, monkeypatch):
         assert client.get("/").status_code == 401
         assert client.get("/", auth=("boss", "bad")).status_code == 401
         assert client.get("/", auth=("boss", "s3cret")).status_code == 200
+
+
+def test_shopify_client_credentials(monkeypatch):
+    import asyncio
+    import httpx
+    import publishers
+
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path, request.headers.get("X-Shopify-Access-Token")))
+        if request.url.path == "/admin/oauth/access_token":
+            assert b"grant_type=client_credentials" in request.content
+            return httpx.Response(200, json={"access_token": "tok123", "expires_in": 86399})
+        return httpx.Response(200, json={"shop": {"name": "Ma Boutique"}})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: real(*a, transport=httpx.MockTransport(handler), **{x: y for x, y in k.items() if x != "transport"}))
+    publishers._SHOPIFY_TOKENS.clear()
+    pub = publishers.ShopifyPublisher(store_domain="x.myshopify.com", client_id="id", client_secret="sec")
+    assert pub.is_configured
+    st = asyncio.run(pub.check_connection())
+    assert st.connected and "Ma Boutique" in st.message
+    assert calls[-1][2] == "tok123"

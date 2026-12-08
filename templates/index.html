@@ -156,6 +156,22 @@
 </head>
 <body class="min-h-screen">
   <div id="app-shell">
+{% set prereq = {
+ 'shopify': {'level':'prep','title':'Préparation nécessaire avant','steps':['Créer votre boutique Shopify (un compte seul ne suffit pas : il faut une boutique).','Sur dev.shopify.com (Dev Dashboard), créer une application dans la MÊME organisation que la boutique.','Dans la version de l\'application, ajouter les droits : write_products, write_inventory, read_locations.','Installer l\'application sur votre boutique.','Copier le Client ID et le Client Secret ici, avec l\'adresse xxx.myshopify.com.']},
+ 'woocommerce': {'level':'prep','title':'Préparation nécessaire avant','steps':['Avoir un site WordPress avec WooCommerce installé, en ligne et en HTTPS.','Dans WooCommerce : Réglages > Avancé > API REST > Ajouter une clé, avec les droits Lecture/Écriture.','Copier la clé et le secret ici, avec l\'adresse du site.']},
+ 'ebay': {'level':'prep','title':'Préparation nécessaire avant','steps':['Avoir un compte vendeur eBay actif.','Créer un compte développeur eBay et une application (Client ID / Secret).','Autoriser votre compte vendeur pour obtenir le jeton de rafraîchissement (refresh token).','Créer vos politiques de paiement, retour et expédition dans votre compte vendeur, puis renseigner leurs identifiants.']},
+ 'amazon': {'level':'prep','title':'Préparation nécessaire avant','steps':['Avoir un compte vendeur Amazon professionnel validé.','S\'enregistrer comme développeur SP-API et créer une application (identifiants LWA).','Autoriser l\'application sur votre compte vendeur pour obtenir le refresh token.','Certaines catégories exigent l\'accord d\'Amazon avant de vendre.']},
+ 'bigbuy': {'level':'easy','title':'Créer un compte suffit','steps':['Créez un compte BigBuy, puis générez votre clé API dans la section API de votre compte et collez-la ici.']},
+ 'cj': {'level':'easy','title':'Créer un compte suffit','steps':['Créez un compte CJ Dropshipping, générez votre clé API dans les paramètres du compte et collez-la ici.']},
+ 'jsonfeed': {'level':'none','title':'Aucun compte à créer','steps':['Collez simplement l\'adresse (URL) du flux JSON de votre fournisseur.']},
+ 'csvfeed': {'level':'none','title':'Aucun compte à créer','steps':['Collez simplement l\'adresse (URL) du fichier CSV de votre fournisseur.']}
+} %}
+{% macro prereq_box(k) %}{% set p = prereq.get(k) %}{% if p %}
+<div class="{{ 'tip' if p.level != 'prep' else 'panel' }} px-3 py-2 text-xs" style="{{ 'border:1px solid var(--blue)' if p.level == 'prep' else '' }}">
+  <b>{{ '⚠ ' if p.level == 'prep' else '✓ ' }}{{ p.title }}</b>
+  {% if p.level == 'prep' %}<ol class="list-decimal ml-4 mt-1 space-y-0.5">{% for i in p.steps %}<li>{{ i }}</li>{% endfor %}</ol>
+  {% else %}<div class="mt-1">{{ p.steps[0] }}</div>{% endif %}
+</div>{% endif %}{% endmacro %}
     {% set channel_labels = {'shopify': 'Shopify', 'woocommerce': 'WooCommerce', 'ebay': 'eBay', 'amazon': 'Amazon'} %}
 
     <!-- En-tête -->
@@ -786,6 +802,7 @@
           <p class="panel text-xs text-muted px-3 py-2">
             Identifiants {{ channel_labels.get(ch, ch) }} : enregistrés localement dans SQLite.
           </p>
+          {{ prereq_box(ch) }}
           {% for f in fields %}
           <div>
             <div class="flex items-center justify-between mb-1">
@@ -1050,6 +1067,7 @@
             {{ sup.label }} : {{ sup.message }}
             {% if sup.last_sync_at %}({{ sup.last_sync_at.strftime('%d.%m %H:%M UTC') }}){% endif %}
           </p>
+          {{ prereq_box(sup.key) }}
           {% for f in sup.fields %}
           <div>
             <div class="flex items-center justify-between mb-1">
@@ -1131,7 +1149,19 @@
           <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Tout est réel : quand vous cliquez sur « Publier », l'annonce est vraiment créée sur votre boutique.</div>
         </div>
         <div class="welcome-slide hidden" data-slide="1">
-          <h3 id="welcome-title-1" class="text-2xl font-bold tracking-tight">1. Connectez vos boutiques</h3>
+          <h3 id="welcome-title-1" class="text-2xl font-bold tracking-tight">Avant de commencer : que faut-il préparer ?</h3>
+          <p class="text-muted mt-2">Selon l'endroit, créer un compte suffit ou il faut préparer des choses en amont.</p>
+          <ul class="mt-4 space-y-2.5 text-sm">
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Rien d'autre qu'un compte</b> : BigBuy et CJ Dropshipping (vous générez une clé API dans votre compte).</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Aucun compte</b> : un flux JSON ou CSV (juste son adresse).</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Shopify : préparation obligatoire</b>. Créez d'abord la boutique, puis une application sur dev.shopify.com (même organisation) avec les droits write_products, write_inventory et read_locations, et installez-la sur la boutique.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>WooCommerce</b> : un site WordPress avec WooCommerce en ligne, puis une clé API REST.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>eBay et Amazon</b> : compte vendeur validé, compte développeur, autorisation de l'application. Plus long, à faire en dernier.</span></li>
+          </ul>
+          <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Le détail de chaque plateforme est rappelé en haut de sa fenêtre « Clés API » ou « Sources de produits ».</div>
+        </div>
+        <div class="welcome-slide hidden" data-slide="2">
+          <h3 id="welcome-title-2" class="text-2xl font-bold tracking-tight">1. Connectez vos boutiques</h3>
           <p class="text-muted mt-2">Le site a besoin de vos clés pour publier à votre place.</p>
           <ul class="mt-4 space-y-2.5">
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span>Cliquez sur <b>Clés API</b> en haut à droite.</span></li>
@@ -1141,8 +1171,8 @@
           </ul>
           <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Survolez un point rouge avec la souris pour lire la raison du problème.</div>
         </div>
-        <div class="welcome-slide hidden" data-slide="2">
-          <h3 id="welcome-title-2" class="text-2xl font-bold tracking-tight">2. Ajoutez vos produits</h3>
+        <div class="welcome-slide hidden" data-slide="3">
+          <h3 id="welcome-title-3" class="text-2xl font-bold tracking-tight">2. Ajoutez vos produits</h3>
           <p class="text-muted mt-2">Trois façons d'avoir des produits dans le tableau.</p>
           <ul class="mt-4 space-y-2.5">
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Sources de produits</b> : entrez la clé de BigBuy ou de CJ Dropshipping, ou l'adresse d'un flux (JSON ou CSV). Les produits arrivent ensuite tout seuls, toutes les 30 minutes.</span></li>
@@ -1152,8 +1182,8 @@
           </ul>
           <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Les produits importés sont en « Brouillon » : rien n'est publié sans votre accord.</div>
         </div>
-        <div class="welcome-slide hidden" data-slide="3">
-          <h3 id="welcome-title-3" class="text-2xl font-bold tracking-tight">3. Vérifiez le tableau</h3>
+        <div class="welcome-slide hidden" data-slide="4">
+          <h3 id="welcome-title-4" class="text-2xl font-bold tracking-tight">3. Vérifiez le tableau</h3>
           <p class="text-muted mt-2">Chaque ligne est un produit. Contrôlez-la avant de publier.</p>
           <ul class="mt-4 space-y-2.5">
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Prix de vente</b> : modifiable directement dans la case.</span></li>
@@ -1163,8 +1193,8 @@
           </ul>
           <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Les filtres au-dessus du tableau permettent de ne voir que les brouillons, les publiés ou les erreurs.</div>
         </div>
-        <div class="welcome-slide hidden" data-slide="4">
-          <h3 id="welcome-title-4" class="text-2xl font-bold tracking-tight">4. Publiez</h3>
+        <div class="welcome-slide hidden" data-slide="5">
+          <h3 id="welcome-title-5" class="text-2xl font-bold tracking-tight">4. Publiez</h3>
           <p class="text-muted mt-2">Quand une ligne vous convient, mettez-la en ligne.</p>
           <ul class="mt-4 space-y-2.5">
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Publier</b> sur une ligne : publie ce produit seul.</span></li>
@@ -1174,8 +1204,8 @@
           </ul>
           <div class="tip mt-5 px-4 py-3 text-sm"><b>À savoir :</b> Si une publication est refusée, le motif exact s'affiche en rouge sur la ligne.</div>
         </div>
-        <div class="welcome-slide hidden" data-slide="5">
-          <h3 id="welcome-title-5" class="text-2xl font-bold tracking-tight">5. Le site veille pour vous</h3>
+        <div class="welcome-slide hidden" data-slide="6">
+          <h3 id="welcome-title-6" class="text-2xl font-bold tracking-tight">5. Le site veille pour vous</h3>
           <p class="text-muted mt-2">Quelques protections tournent en arrière-plan.</p>
           <ul class="mt-4 space-y-2.5">
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Protection rupture</b> : si le stock fournisseur tombe à zéro, l'annonce est dépubliée (ou mise à stock 0) pour ne rien vendre que vous ne pouvez pas livrer.</span></li>

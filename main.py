@@ -228,7 +228,9 @@ def _build_channel_fields_for_ui(db: Session) -> dict[str, list[dict[str, Any]]]
     schema: dict[str, list[tuple[str, str, bool]]] = {
         "shopify": [
             ("SHOPIFY_STORE_DOMAIN", "Domaine boutique (ex: ma-boutique.myshopify.com)", False),
-            ("SHOPIFY_ACCESS_TOKEN", "Admin API Access Token", True),
+            ("SHOPIFY_CLIENT_ID", "Client ID (Dev Dashboard > Paramètres)", False),
+            ("SHOPIFY_CLIENT_SECRET", "Client Secret (Dev Dashboard > Paramètres)", True),
+            ("SHOPIFY_ACCESS_TOKEN", "Ou ancien jeton shpat_… (boutiques anciennes uniquement)", True),
             ("SHOPIFY_API_VERSION", "Version API (défaut: 2024-10)", False),
         ],
         "woocommerce": [
@@ -543,6 +545,7 @@ async def save_channel_credentials(
 
     secret_keys = {
         "SHOPIFY_ACCESS_TOKEN",
+        "SHOPIFY_CLIENT_SECRET",
         "WOOCOMMERCE_CONSUMER_KEY",
         "WOOCOMMERCE_CONSUMER_SECRET",
         "EBAY_CLIENT_SECRET",

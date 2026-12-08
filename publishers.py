@@ -177,6 +177,9 @@ class BasePublisher(ABC):
         """Verifie en direct aupres de l'API distante que l'annonce existe et recupere son URL/etat reel."""
 
 
+_SHOPIFY_TOKENS: dict[tuple[str, str], tuple[str, float]] = {}
+
+
 class ShopifyPublisher(BasePublisher):
     """Connecteur officiel Shopify Admin REST API (2024-10)."""
 
@@ -189,8 +192,13 @@ class ShopifyPublisher(BasePublisher):
         access_token: Optional[str] = None,
         api_version: Optional[str] = None,
         timeout: float = 20.0,
+        client_id: Optional[str] = None,
+        client_secret: Optional[str] = None,
     ) -> None:
         super().__init__(timeout=timeout)
+        self.client_id = (client_id or os.getenv("SHOPIFY_CLIENT_ID", "")).strip()
+        self.client_secret = (client_secret or os.getenv("SHOPIFY_CLIENT_SECRET", "")).strip()
+        self.token_error = ""
         self.store_domain = (store_domain or os.getenv("SHOPIFY_STORE_DOMAIN", "")).strip()
         self.store_domain = self.store_domain.replace("https://", "").replace("http://", "").rstrip("/")
         self.access_token = (access_token or os.getenv("SHOPIFY_ACCESS_TOKEN", "")).strip()
@@ -198,7 +206,40 @@ class ShopifyPublisher(BasePublisher):
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.store_domain and self.access_token)
+        return bool(self.store_domain and (self.access_token or (self.client_id and self.client_secret)))
+
+    async def _ensure_token(self) -> None:
+        """Obtient (et met en cache ~24h) un jeton via client credentials si pas de jeton statique."""
+        import time as _t
+        self.token_error = ""
+        if self.access_token and not (self.client_id and self.client_secret):
+            return
+        if not (self.store_domain and self.client_id and self.client_secret):
+            return
+        key = (self.store_domain, self.client_id)
+        cached = _SHOPIFY_TOKENS.get(key)
+        if cached and cached[1] > _t.time() + 300:
+            self.access_token = cached[0]
+            return
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(
+                    f"https://{self.store_domain}/admin/oauth/access_token",
+                    data={"grant_type": "client_credentials", "client_id": self.client_id,
+                          "client_secret": self.client_secret},
+                )
+            data = resp.json() if resp.content else {}
+            if resp.status_code >= 400 or not data.get("access_token"):
+                self.token_error = (
+                    f"Shopify refuse l'authentification (HTTP {resp.status_code}) : {str(data)[:200]}. "
+                    "Vérifiez que l'application est installée sur la boutique, dans la même organisation, "
+                    "avec les droits write_products, write_inventory et read_locations."
+                )
+                return
+            self.access_token = data["access_token"]
+            _SHOPIFY_TOKENS[key] = (self.access_token, _t.time() + int(data.get("expires_in", 86399)))
+        except Exception as exc:  # noqa: BLE001
+            self.token_error = f"Connexion à Shopify impossible : {exc}"
 
     def _base_url(self) -> str:
         return f"https://{self.store_domain}/admin/api/{self.api_version}"
@@ -234,13 +275,17 @@ class ShopifyPublisher(BasePublisher):
         }
 
     async def check_connection(self) -> ConnectionStatus:
+        await self._ensure_token()
         if not self.is_configured:
             return ConnectionStatus(
                 channel=self.channel_name,
                 configured=False,
                 connected=False,
-                message="Clés manquantes (SHOPIFY_STORE_DOMAIN / SHOPIFY_ACCESS_TOKEN)",
+                message="Clés manquantes : domaine de la boutique + (Client ID et Client Secret) ou jeton d'accès",
             )
+        if self.token_error:
+            return ConnectionStatus(channel=self.channel_name, configured=True, connected=False,
+                                    message=self.token_error)
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(f"{self._base_url()}/shop.json", headers=self._headers())
@@ -281,6 +326,7 @@ class ShopifyPublisher(BasePublisher):
         payload = self._build_product_payload(product)
 
 
+        await self._ensure_token()
         if not self.is_configured:
             return PublishResult(
                 success=False,
@@ -395,6 +441,7 @@ class ShopifyPublisher(BasePublisher):
             }
         }
 
+        await self._ensure_token()
         if not self.is_configured or not offer.external_listing_id:
             return PublishResult(
                 success=False,
@@ -466,6 +513,7 @@ class ShopifyPublisher(BasePublisher):
                 payload_sent=payload,
             )
 
+        await self._ensure_token()
         if not self.is_configured:
             return PublishResult(
                 success=False,
@@ -514,6 +562,7 @@ class ShopifyPublisher(BasePublisher):
                 action="verify",
                 message="Aucune annonce réelle Shopify associée (publiez d'abord le produit).",
             )
+        await self._ensure_token()
         if not self.is_configured:
             return PublishResult(
                 success=False,
@@ -1760,6 +1809,8 @@ def build_publisher(
             store_domain=cfg.get("SHOPIFY_STORE_DOMAIN"),
             access_token=cfg.get("SHOPIFY_ACCESS_TOKEN"),
             api_version=cfg.get("SHOPIFY_API_VERSION"),
+            client_id=cfg.get("SHOPIFY_CLIENT_ID"),
+            client_secret=cfg.get("SHOPIFY_CLIENT_SECRET"),
         )
     if channel == "woocommerce":
         return WooCommercePublisher(
