@@ -419,3 +419,45 @@ def test_shopify_client_credentials(monkeypatch):
     st = asyncio.run(pub.check_connection())
     assert st.connected and "Ma Boutique" in st.message
     assert calls[-1][2] == "tok123"
+
+
+def test_affiliate_links_and_vitrine(isolated_db, monkeypatch):
+    import affiliate
+
+    assert "tag=mon-21" in affiliate.tag_amazon_url("https://www.amazon.fr/dp/B0?tag=old&x=1", "mon-21")
+    assert "old" not in affiliate.tag_amazon_url("https://www.amazon.fr/dp/B0?tag=old", "mon-21")
+    assert affiliate.tag_amazon_url("https://exemple.com/p", "mon-21") == "https://exemple.com/p"
+
+    monkeypatch.setenv("APP_PASSWORD", "secret")
+    with TestClient(isolated_db.app) as client:
+        auth = ("admin", "secret")
+        assert client.get("/affiliation").status_code == 401
+        client.post("/api/affiliate/settings", auth=auth, json={"values": {"AMAZON_ASSOCIATE_TAG": "mon-21", "SITE_NAME": "Montres"}})
+        r = client.post("/api/affiliate/items", auth=auth, json={"title": "Montre", "url": "https://www.amazon.fr/dp/B0ABC", "price": 49.9})
+        assert r.status_code == 200
+        assert client.post("/api/affiliate/items", auth=auth, json={"title": "x", "url": "javascript:alert(1)"}).status_code == 400
+        page = client.get("/vitrine")  # publique, sans mot de passe
+        assert page.status_code == 200 and "Montre" in page.text and "commission" in page.text
+        go = client.get("/go/1", follow_redirects=False)
+        assert go.status_code == 307 and "tag=mon-21" in go.headers["location"]
+        assert client.get("/affiliation", auth=auth).status_code == 200
+        assert client.delete("/api/affiliate/items/1", auth=auth).status_code == 200
+
+
+def test_affiliate_ebay_search(isolated_db, monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "oauth2/token" in request.url.path:
+            return httpx.Response(200, json={"access_token": "t"})
+        seen["ctx"] = request.headers.get("X-EBAY-C-ENDUSERCTX")
+        return httpx.Response(200, json={"itemSummaries": [{"itemId": "v1|1|0", "title": "Montre", "price": {"value": "30.5", "currency": "EUR"},
+            "image": {"imageUrl": "https://i.ebayimg.com/a.jpg"}, "itemWebUrl": "https://www.ebay.fr/itm/1", "itemAffiliateWebUrl": "https://rover.ebay.com/x"}]})
+
+    _mock_transport(monkeypatch, handler)
+    import asyncio
+    import affiliate
+
+    items = asyncio.run(affiliate.ebay_search("montre", {"EBAY_CAMPAIGN_ID": "123"}, {"EBAY_CLIENT_ID": "a", "EBAY_CLIENT_SECRET": "b"}))
+    assert items[0]["affiliated"] and items[0]["price"] == 30.5 and items[0]["url"].startswith("https://rover")
+    assert seen["ctx"] == "affiliateCampaignId=123"

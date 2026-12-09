@@ -221,3 +221,21 @@ class PublishLog(Base):
     )
 
     product: Mapped[Optional[Product]] = relationship("Product", back_populates="logs")
+
+
+class AffiliateItem(Base):
+    """Produit de la vitrine d'affiliation : le client achète chez le vendeur, vous touchez une commission."""
+
+    __tablename__ = "affiliate_items"
+    __table_args__ = (UniqueConstraint("source", "external_id", name="uq_affiliate_source_ext"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)  # lien final (affilié)
+    source: Mapped[str] = mapped_column(String(32), default="autre", nullable=False)  # ebay / amazon / autre
+    external_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    image_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    currency: Mapped[str] = mapped_column(String(8), default="EUR", nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

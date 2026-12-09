@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
@@ -197,6 +198,9 @@ async def optional_basic_auth(request: Request, call_next):
     """Protège l'application par mot de passe si APP_PASSWORD est défini dans l'environnement."""
     password = os.getenv("APP_PASSWORD", "")
     if not password:
+        return await call_next(request)
+    # La vitrine d'affiliation est publique (c'est son but) ; l'administration reste protégée.
+    if request.url.path == "/vitrine" or request.url.path.startswith("/go/"):
         return await call_next(request)
     expected_user = os.getenv("APP_USER", "admin")
     header = request.headers.get("authorization", "")
@@ -816,3 +820,121 @@ if __name__ == "__main__":
         port=int(os.getenv("APP_PORT", "8000")),
         reload=os.getenv("APP_RELOAD", "false").lower() == "true",
     )
+
+
+# ---------------------------------------------------------------------------
+# Mode affiliation : vitrine publique de liens affiliés (aucun paiement, aucun stock)
+# ---------------------------------------------------------------------------
+from affiliate import (  # noqa: E402
+    AFFILIATE_CONFIG_KEY,
+    AffiliateError,
+    build_link,
+    detect_source,
+    ebay_search,
+    is_http_url,
+)
+from models import AffiliateItem  # noqa: E402
+
+
+class AffiliateItemPayload(BaseModel):
+    title: str
+    url: str
+    image_url: str = ""
+    price: Optional[float] = None
+    currency: str = "EUR"
+    source: str = ""
+    external_id: str = ""
+    already_affiliated: bool = False
+
+
+def _affiliate_cfg(db: Session) -> dict[str, str]:
+    return get_channel_configs_map(db).get(AFFILIATE_CONFIG_KEY, {}) or {}
+
+
+def _ebay_cfg(db: Session) -> dict[str, str]:
+    return get_channel_configs_map(db).get("ebay", {}) or {}
+
+
+@app.get("/affiliation", response_class=HTMLResponse)
+async def affiliation_admin(request: Request, db: Session = Depends(get_db)):
+    cfg = _affiliate_cfg(db)
+    items = db.query(AffiliateItem).order_by(AffiliateItem.id.desc()).all()
+    return templates.TemplateResponse(
+        request,
+        "affiliation.html",
+        {"request": request, "cfg": cfg, "items": items, "ebay_ready": bool(_ebay_cfg(db).get("EBAY_CLIENT_ID"))},
+    )
+
+
+@app.get("/vitrine", response_class=HTMLResponse)
+async def vitrine(request: Request, db: Session = Depends(get_db)):
+    items = db.query(AffiliateItem).order_by(AffiliateItem.id.desc()).all()
+    cfg = _affiliate_cfg(db)
+    return templates.TemplateResponse(
+        request, "vitrine.html", {"request": request, "items": items, "site_name": cfg.get("SITE_NAME") or "Ma sélection"}
+    )
+
+
+@app.get("/go/{item_id}")
+async def affiliate_redirect(item_id: int, db: Session = Depends(get_db)):
+    item = db.get(AffiliateItem, item_id)
+    if item is None or not is_http_url(item.url):
+        raise HTTPException(status_code=404, detail="Lien introuvable")
+    item.clicks += 1
+    db.commit()
+    return Response(status_code=307, headers={"Location": item.url, "Referrer-Policy": "no-referrer-when-downgrade"})
+
+
+@app.post("/api/affiliate/settings")
+async def affiliate_save_settings(payload: ChannelCredentialsPayload, db: Session = Depends(get_db)):
+    _store_config(db, AFFILIATE_CONFIG_KEY, payload, set(), {"EBAY_CAMPAIGN_ID", "AMAZON_ASSOCIATE_TAG", "SITE_NAME"})
+    return {"ok": True}
+
+
+@app.get("/api/affiliate/search")
+async def affiliate_search(q: str, db: Session = Depends(get_db)):
+    if not q.strip():
+        raise HTTPException(status_code=400, detail="Saisissez un mot-clé")
+    try:
+        items = await ebay_search(q.strip(), _affiliate_cfg(db), _ebay_cfg(db))
+    except AffiliateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"eBay injoignable : {exc}") from exc
+    return {"items": items, "campaign_set": bool(_affiliate_cfg(db).get("EBAY_CAMPAIGN_ID"))}
+
+
+@app.post("/api/affiliate/items")
+async def affiliate_add_item(payload: AffiliateItemPayload, db: Session = Depends(get_db)):
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Titre obligatoire")
+    cfg = _affiliate_cfg(db)
+    try:
+        # Un lien déjà affilié (réseau Awin, lien eBay de la recherche…) est gardé tel quel.
+        url = payload.url.strip() if payload.already_affiliated else build_link(payload.url, cfg)
+    except AffiliateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not is_http_url(url):
+        raise HTTPException(status_code=400, detail="Lien invalide")
+    source = payload.source or detect_source(url)
+    ext = payload.external_id.strip() or None
+    if ext and db.query(AffiliateItem).filter_by(source=source, external_id=ext).first():
+        raise HTTPException(status_code=409, detail="Déjà dans la vitrine")
+    item = AffiliateItem(
+        title=title[:500], url=url, source=source, external_id=ext, image_url=payload.image_url.strip(),
+        price=payload.price, currency=payload.currency or "EUR",
+    )
+    db.add(item)
+    db.commit()
+    return {"id": item.id}
+
+
+@app.delete("/api/affiliate/items/{item_id}")
+async def affiliate_delete_item(item_id: int, db: Session = Depends(get_db)):
+    item = db.get(AffiliateItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Introuvable")
+    db.delete(item)
+    db.commit()
+    return {"ok": True}

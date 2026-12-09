@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Affiliation</title>
+<style>
+  :root { --blue:#0a5cff; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:#fff; }
+  header { background:var(--blue); color:#fff; padding:16px 20px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:20px; }
+  main { max-width:960px; margin:0 auto; padding:20px 16px 60px; display:flex; flex-direction:column; gap:20px; }
+  section { border:1px solid var(--line); border-radius:16px; padding:16px; }
+  h2 { margin:0 0 8px; font-size:17px; }
+  p, li { font-size:14px; line-height:1.5; }
+  .muted { color:var(--muted); }
+  .ok { border:1px solid var(--line); background:#f0f6ff; border-radius:12px; padding:10px 14px; font-size:13px; }
+  .warn { border:1px solid #b45309; border-radius:12px; padding:10px 14px; font-size:13px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+  input { width:100%; padding:9px 12px; border:1px solid var(--line); border-radius:10px; font-size:14px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; } .row > * { flex:1; min-width:180px; }
+  .btn { background:var(--blue); color:#fff; border:0; border-radius:999px; padding:9px 18px; font-weight:600; cursor:pointer; font-size:14px; text-decoration:none; display:inline-block; }
+  .btn.light { background:#fff; color:var(--blue); border:1px solid var(--blue); }
+  .btn.sm { padding:5px 12px; font-size:12px; }
+  .res { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:12px; margin-top:12px; }
+  .res .c { border:1px solid var(--line); border-radius:12px; padding:8px; display:flex; flex-direction:column; gap:6px; font-size:12px; }
+  .res img { width:100%; height:120px; object-fit:contain; background:#f8fafc; border-radius:8px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; } td,th { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); }
+  #msg { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:var(--ink); color:#fff; padding:10px 18px; border-radius:999px; font-size:13px; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mode affiliation</h1>
+  <div><a class="btn light" href="/vitrine" target="_blank">Voir ma vitrine</a> <a class="btn light" href="/">Retour au site</a></div>
+</header>
+<main>
+  <section>
+    <h2>Comment ça marche</h2>
+    <p>Vous affichez des produits sur une page publique (<b>/vitrine</b>). Quand un visiteur clique et achète chez le vendeur (eBay, Amazon…), le réseau d'affiliation vous verse une commission.</p>
+    <div class="ok"><b>✓ Rien à avancer, rien à stocker :</b> le client paie directement le vendeur. Vous ne gérez ni commande, ni livraison, ni retour.</div>
+    <div class="warn" style="margin-top:10px"><b>À préparer avant (comptes à créer) :</b>
+      <ul>
+        <li><b>eBay Partner Network</b> : créer un compte, puis une campagne pour obtenir un identifiant de campagne (nombre). Pour la recherche, il faut aussi les clés eBay (Client ID / Secret) saisies dans « Clés API &gt; eBay ».</li>
+        <li><b>Amazon Partenaires</b> : créer un compte pour obtenir votre identifiant (ex : monsite-21). Amazon peut fermer un compte sans ventes qualifiantes au bout de quelques mois : vérifiez ses règles.</li>
+        <li><b>Autres réseaux (Awin, etc.)</b> : collez le lien affilié déjà généré par le réseau.</li>
+        <li>Chaque réseau a ses règles (mention de l'affiliation, usage des prix). La vitrine affiche déjà une mention de transparence. Les commissions sont souvent de quelques pourcents.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <h2>1. Vos identifiants d'affiliation</h2>
+    <form id="cfg" class="row" onsubmit="saveCfg(event)">
+      <div><label>Nom de la vitrine</label><input name="SITE_NAME" value="{{ cfg.get('SITE_NAME','') }}" placeholder="Ma sélection montres"></div>
+      <div><label>eBay : identifiant de campagne</label><input name="EBAY_CAMPAIGN_ID" value="{{ cfg.get('EBAY_CAMPAIGN_ID','') }}" placeholder="5338xxxxxx"></div>
+      <div><label>Amazon : identifiant Partenaires</label><input name="AMAZON_ASSOCIATE_TAG" value="{{ cfg.get('AMAZON_ASSOCIATE_TAG','') }}" placeholder="monsite-21"></div>
+      <div style="flex:0 0 auto;align-self:end"><button class="btn" type="submit">Enregistrer</button></div>
+    </form>
+  </section>
+
+  <section>
+    <h2>2. Chercher de vrais produits sur eBay</h2>
+    {% if not ebay_ready %}<div class="warn">Clés eBay manquantes : saisissez Client ID et Secret dans « Clés API &gt; eBay » sur la page principale.</div>{% endif %}
+    <form class="row" onsubmit="search(event)">
+      <input id="q" placeholder="ex : montre automatique homme" style="flex:3">
+      <button class="btn" type="submit" style="flex:0 0 auto">Rechercher</button>
+    </form>
+    <div id="res" class="res"></div>
+  </section>
+
+  <section>
+    <h2>3. Ajouter un lien à la main</h2>
+    <form id="manual" onsubmit="addManual(event)">
+      <div class="row">
+        <div><label>Titre *</label><input name="title" required></div>
+        <div><label>Lien du produit * (Amazon : le tag est ajouté tout seul)</label><input name="url" required placeholder="https://..."></div>
+      </div>
+      <div class="row">
+        <div><label>URL de l'image</label><input name="image_url"></div>
+        <div><label>Prix indicatif (€)</label><input name="price" type="number" step="0.01"></div>
+        <div><label>Ce lien est déjà affilié (Awin…)</label><input name="aff" type="checkbox" style="width:auto"></div>
+      </div>
+      <p><button class="btn" type="submit">Ajouter à la vitrine</button></p>
+    </form>
+  </section>
+
+  <section>
+    <h2>Ma vitrine ({{ items|length }})</h2>
+    {% if items %}
+    <table><tr><th>Produit</th><th>Source</th><th>Clics</th><th></th></tr>
+      {% for it in items %}
+      <tr><td>{{ it.title[:70] }}</td><td>{{ it.source }}</td><td>{{ it.clicks }}</td><td><button class="btn light sm" onclick="del({{ it.id }})">Retirer</button></td></tr>
+      {% endfor %}
+    </table>
+    <p class="muted">Les clics sont comptés ici ; les ventes et commissions se voient dans le tableau de bord de votre réseau d'affiliation.</p>
+    {% else %}<p class="muted">Vide pour le moment.</p>{% endif %}
+  </section>
+</main>
+<div id="msg"></div>
+<script>
+  function toast(t){ const m=document.getElementById('msg'); m.textContent=t; m.style.display='block'; setTimeout(()=>m.style.display='none',3500); }
+  async function call(url, opt){ const r=await fetch(url,opt); let d={}; try{d=await r.json();}catch(e){} if(!r.ok) throw new Error(d.detail||('Erreur '+r.status)); return d; }
+  async function saveCfg(e){ e.preventDefault(); const v={}; new FormData(e.target).forEach((x,k)=>v[k]=x);
+    try{ await call('/api/affiliate/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({values:v})}); toast('Enregistré'); }catch(x){toast(x.message);} }
+  let found=[];
+  async function search(e){ e.preventDefault(); const box=document.getElementById('res'); box.innerHTML='Recherche…';
+    try{ const d=await call('/api/affiliate/search?q='+encodeURIComponent(document.getElementById('q').value)); found=d.items;
+      if(!d.campaign_set) toast("Pas d'identifiant de campagne : ces liens ne rapporteront rien.");
+      box.innerHTML=''; found.forEach((it,i)=>{ const c=document.createElement('div'); c.className='c';
+        c.innerHTML=(it.image_url?'<img referrerpolicy="no-referrer" src="'+it.image_url.replace(/"/g,'')+'">':'')+'<div></div><b></b><button class="btn sm" type="button">Ajouter</button>';
+        c.children[c.children.length-3].textContent=it.title; c.children[c.children.length-2].textContent=(it.price!=null?it.price+' '+it.currency:'')+(it.affiliated?' · lien affilié':' · lien simple');
+        c.lastChild.onclick=()=>addFound(i); box.appendChild(c); });
+      if(!found.length) box.textContent='Aucun résultat.'; }catch(x){ box.textContent=''; toast(x.message); } }
+  async function addFound(i){ const it=found[i];
+    try{ await call('/api/affiliate/items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...it,already_affiliated:true})}); toast('Ajouté'); setTimeout(()=>location.reload(),600);}catch(x){toast(x.message);} }
+  async function addManual(e){ e.preventDefault(); const f=new FormData(e.target);
+    const body={title:f.get('title'),url:f.get('url'),image_url:f.get('image_url')||'',price:f.get('price')?parseFloat(f.get('price')):null,already_affiliated:!!f.get('aff')};
+    try{ await call('/api/affiliate/items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); location.reload(); }catch(x){toast(x.message);} }
+  async function del(id){ try{ await call('/api/affiliate/items/'+id,{method:'DELETE'}); location.reload(); }catch(x){toast(x.message);} }
+</script>
+</body>
+</html>
