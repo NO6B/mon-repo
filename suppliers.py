@@ -130,6 +130,8 @@ class BigBuyProvider(SupplierProvider):
     required = ("BIGBUY_API_KEY",)
     fields = (
         FieldSpec("BIGBUY_API_KEY", "Clé API BigBuy", True),
+        FieldSpec("BIGBUY_PAYMENT_METHOD", "Paiement des commandes (moneybox = solde prépayé, paypal, bankwire)", False, "moneybox"),
+        FieldSpec("BIGBUY_CARRIERS", "Transporteurs autorisés pour les commandes (séparés par virgules ; BigBuy prend le moins cher)", False, "correos,gls,chrono,dhl,ups,seur"),
         FieldSpec("BIGBUY_BASE_URL", "URL de l'API (défaut : https://api.bigbuy.eu)", False, "https://api.bigbuy.eu"),
         FieldSpec("BIGBUY_LANG", "Langue des fiches produit (code ISO, défaut : fr)", False, "fr"),
         FieldSpec("BIGBUY_TAXONOMY_IDS", "Catégories de premier niveau à importer (IDs séparés par des virgules, vide = toutes)"),
@@ -285,6 +287,7 @@ class CJDropshippingProvider(SupplierProvider):
         FieldSpec("CJ_API_KEY", "Clé API CJ (My CJ > Authorization > API)", True),
         FieldSpec("CJ_KEYWORD", "Mot-clé de recherche (optionnel)"),
         FieldSpec("CJ_CATEGORY_ID", "ID de catégorie CJ (optionnel)"),
+        FieldSpec("CJ_LOGISTIC_NAME", "Nom EXACT du transporteur CJ pour vos commandes (voir votre compte CJ)"),
         FieldSpec("CJ_COUNTRY_CODE", "Pays de l'entrepôt pour le stock, ex : FR (vide = tous)"),
         FieldSpec("CJ_DEFAULT_SHIPPING", "Frais de port moyens par produit en € (estimation à ajuster)", False, "5.00"),
         FieldSpec("CJ_USD_EUR_RATE", "Taux USD vers EUR (vide = taux BCE automatique)"),

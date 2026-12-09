@@ -511,3 +511,48 @@ def test_social_post_telegram(isolated_db, monkeypatch):
         assert "bot123:abc/sendPhoto" in sent["url"]
         assert client.post("/api/social/post/1?network=facebook").status_code == 400
         assert client.get("/affiliation").status_code == 200
+
+
+def test_supplier_order_bigbuy_and_cj_tracking(isolated_db, monkeypatch):
+    import json
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if "order/check/multishipping" in p or "order/create/multishipping" in p:
+            seen.setdefault("paths", []).append(p)
+            body = json.loads(request.content)["order"]
+            assert body["products"] == [{"reference": "123", "quantity": 1}] and body["shippingAddress"]["country"] == "FR"
+            return httpx.Response(200, json={"id": 15012345} if "create" in p else {"total": 12.3})
+        if p.endswith("getAccessToken"):
+            return httpx.Response(200, json={"result": True, "data": {"accessToken": "t"}})
+        if p.endswith("createOrderV2"):
+            assert json.loads(request.content)["payType"] == 3
+            return httpx.Response(200, json={"result": True, "data": {"orderId": "CJ99"}})
+        if p.endswith("getOrderDetail"):
+            return httpx.Response(200, json={"result": True, "data": {"trackNumber": "TRKCJ", "logisticName": "PostNL"}})
+        return httpx.Response(404)
+
+    _mock_transport(monkeypatch, handler)
+    with TestClient(isolated_db.app) as client:
+        client.post("/api/suppliers/bigbuy", json={"values": {"BIGBUY_API_KEY": "k"}})
+        client.post("/api/orders/manual", json={"channel": "ebay", "order_name": "E1", "nom": "Jean Dupont", "adresse1": "1 rue X",
+                    "cp": "75001", "ville": "Paris", "pays": "France", "sku": "BB-123", "titre": "Montre", "qte": 1, "prix": 50})
+        client.post("/api/orders/manual", json={"channel": "ebay", "order_name": "E2", "nom": "x", "adresse1": "a", "cp": "1", "ville": "v", "pays_code": "", "sku": "BB-1", "titre": "t"})
+        assert client.post("/api/orders/2/supplier").status_code == 400  # code pays manquant : refus clair
+        assert client.post("/api/orders/1/supplier").status_code == 200  # vérification sans dépense
+        assert seen["paths"] == ["/rest/order/check/multishipping.json"]
+        r = client.post("/api/orders/1/supplier?confirm=true")
+        assert r.status_code == 200 and r.json()["ref"] == "BB:15012345"
+        assert client.post("/api/orders/1/supplier?confirm=true").status_code == 409  # jamais deux fois
+        # CJ : commande créée non payée, puis suivi récupéré et enregistré
+        client.post("/api/suppliers/cj", json={"values": {"CJ_API_KEY": "k", "CJ_LOGISTIC_NAME": "PostNL"}})
+        client.post("/api/orders/manual", json={"channel": "ebay", "order_name": "E4", "nom": "Ann Lee", "adresse1": "a", "cp": "1", "ville": "v", "sku": "CJ-S1", "titre": "t"})
+        assert client.post("/api/orders/3/supplier?confirm=true").json()["ref"] == "CJ:CJ99"
+        import asyncio, fulfill
+        from database import SessionLocal
+        from engine import get_channel_configs_map
+        with SessionLocal() as db:
+            assert asyncio.run(fulfill.refresh_cj_tracking(db, get_channel_configs_map(db))) == 1
+        assert "TRKCJ" in client.get("/commandes").text

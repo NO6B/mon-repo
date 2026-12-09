@@ -154,6 +154,12 @@ async def scheduled_orders_job() -> None:
                 await fn(db, cfgs)
             except (OrderError, httpx.HTTPError):
                 db.rollback()
+        from fulfill import refresh_cj_tracking
+
+        try:
+            await refresh_cj_tracking(db, cfgs)
+        except Exception:  # noqa: BLE001 - ne doit jamais bloquer le planificateur
+            db.rollback()
 
 
 async def scheduled_social_job() -> None:
@@ -1003,6 +1009,7 @@ class ManualOrderPayload(BaseModel):
     cp: str
     ville: str
     pays: str = "France"
+    pays_code: str = "FR"
     tel: str = ""
     email: str = ""
     sku: str = ""
@@ -1041,7 +1048,7 @@ async def orders_manual(p: ManualOrderPayload, db: Session = Depends(get_db)):
     from orders import _save_order
 
     customer = {"nom": p.nom, "adresse1": p.adresse1, "adresse2": p.adresse2, "cp": p.cp, "ville": p.ville,
-                "pays": p.pays, "pays_code": "", "tel": p.tel, "email": p.email}
+                "pays": p.pays, "pays_code": p.pays_code, "tel": p.tel, "email": p.email}
     lines = [{"sku": p.sku, "titre": p.titre, "qte": max(1, p.qte), "prix": p.prix}]
     if not _save_order(db, p.channel, p.order_name.strip(), p.order_name.strip(), customer, lines, p.prix * max(1, p.qte)):
         raise HTTPException(status_code=409, detail="Commande déjà enregistrée")
@@ -1115,3 +1122,19 @@ async def social_post_now(item_id: int, network: str, db: Session = Depends(get_
 @app.get("/gains", response_class=HTMLResponse)
 async def gains_page(request: Request):
     return templates.TemplateResponse(request, "gains.html", {"request": request})
+
+
+@app.post("/api/orders/{order_id}/supplier")
+async def order_at_supplier(order_id: int, confirm: bool = False, db: Session = Depends(get_db)):
+    """confirm=false : vérification sans dépense (BigBuy). confirm=true : passe réellement la commande fournisseur."""
+    from fulfill import FulfillError, preview_or_order
+
+    o = db.get(CustomerOrder, order_id)
+    if o is None:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    if confirm and o.supplier_order_ref:
+        raise HTTPException(status_code=409, detail="Déjà commandée chez le fournisseur : " + o.supplier_order_ref)
+    try:
+        return await preview_or_order(db, o, get_channel_configs_map(db), confirm)
+    except FulfillError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -50,7 +50,7 @@ async def fetch_shopify_orders(db: Session, configs: dict) -> int:
     for o in r.json().get("orders", []):
         a = o.get("shipping_address") or {}
         customer = {"nom": a.get("name", ""), "adresse1": a.get("address1", ""), "adresse2": a.get("address2") or "",
-                    "cp": a.get("zip", ""), "ville": a.get("city", ""), "pays": a.get("country", ""),
+                    "cp": a.get("zip", ""), "ville": a.get("city", ""), "pays": a.get("country", ""), "province": a.get("province") or "",
                     "pays_code": a.get("country_code", ""), "tel": a.get("phone") or o.get("phone") or "",
                     "email": o.get("email") or ""}
         lines = [{"sku": li.get("sku") or "", "titre": li.get("title", ""), "qte": int(li.get("quantity", 1)),
