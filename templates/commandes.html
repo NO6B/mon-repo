@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Commandes</title>
+<style>
+:root{--blue:#0a5cff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0}*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink)}
+header{background:var(--blue);color:#fff;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}header h1{margin:0;font-size:20px}
+main{max-width:960px;margin:0 auto;padding:20px 16px 60px;display:flex;flex-direction:column;gap:16px}
+.box{border:1px solid var(--line);border-radius:16px;padding:14px}.warn{border:1px solid #b45309;border-radius:12px;padding:10px 14px;font-size:13px}.ok{background:#f0f6ff;border-radius:12px;padding:10px 14px;font-size:13px}
+p,li,td,th{font-size:13px;line-height:1.5}.muted{color:var(--muted)}
+.btn{background:var(--blue);color:#fff;border:0;border-radius:999px;padding:8px 16px;font-weight:600;cursor:pointer;font-size:13px;text-decoration:none;display:inline-block}.btn.light{background:#fff;color:var(--blue);border:1px solid var(--blue)}
+input{padding:8px 10px;border:1px solid var(--line);border-radius:10px;font-size:13px;width:100%}.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1;min-width:150px}
+pre{background:#f8fafc;border-radius:10px;padding:10px;white-space:pre-wrap;margin:6px 0;font-size:13px}
+.badge{font-size:11px;border:1px solid var(--line);border-radius:999px;padding:2px 10px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:5px;border-bottom:1px solid var(--line)}
+#msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;display:none}
+</style></head><body>
+<header><h1>Commandes à traiter</h1><div><button class="btn light" onclick="fetchOrders()">Récupérer les commandes</button> <a class="btn light" href="/">Retour au site</a></div></header>
+<main>
+<div class="warn"><b>💸 C'est ici que vous avancez l'argent.</b> Quand un client a payé, vous devez commander chez le fournisseur et le <b>payer vous-même</b> (carte, PayPal ou solde), avant que la boutique ne vous verse la vente (quelques jours à 2 semaines selon la plateforme). Le site ne passe volontairement <b>aucune commande fournisseur à votre place</b> : cela dépense votre argent. Il vous donne l'adresse et le détail, puis envoie le suivi au client.
+<ul><li><b>Importées automatiquement</b> toutes les 10 minutes : Shopify (commandes payées) et WooCommerce (« en cours »). Droits Shopify requis : <code>read_orders</code> et <code>write_merchant_managed_fulfillment_orders</code>. Shopify peut limiter l'accès aux données clients : un message d'erreur l'indiquera.</li>
+<li><b>eBay / Amazon</b> : saisissez la commande à la main (formulaire en bas) ; le suivi est à saisir ensuite sur la plateforme.</li>
+<li><b>Délais</b> : respectez le délai d'expédition promis au client. Gardez la preuve de commande et de suivi en cas de litige.</li></ul></div>
+{% for v in orders %}{% set o=v.o %}<div class="box">
+<div class="row" style="align-items:center"><b>{{ o.channel|capitalize }} {{ o.order_name }}</b><span class="badge">{{ o.status }}</span><span class="muted">Payé par le client : {{ '%.2f'|format(o.total) }} €</span></div>
+{% if o.last_error %}<p style="color:#b91c1c">{{ o.last_error }}</p>{% endif %}
+<pre>{{ v.c.nom }}
+{{ v.c.adresse1 }}{% if v.c.adresse2 %}, {{ v.c.adresse2 }}{% endif %}
+{{ v.c.cp }} {{ v.c.ville }} — {{ v.c.pays }}
+Tél : {{ v.c.tel or '—' }}   Email : {{ v.c.email or '—' }}</pre>
+<table><tr><th>Produit</th><th>Qté</th><th>Fournisseur</th><th>Achat</th></tr>
+{% for l in v.lines %}<tr><td>{{ l.titre }}{% if l.sku %} <span class="muted">({{ l.sku }})</span>{% endif %}</td><td>{{ l.qte }}</td><td>{{ l.fournisseur }}{% if l.lien %} · <a href="{{ l.lien }}" target="_blank" rel="noopener">ouvrir</a>{% endif %}</td><td>{{ ('%.2f'|format(l.achat)~' €') if l.achat is not none else 'inconnu' }}</td></tr>{% endfor %}</table>
+{% if v.profit is not none %}<p class="ok">À payer au fournisseur (achat + port estimé) : <b>{{ '%.2f'|format(v.cost) }} €</b> · gain estimé : <b>{{ '%.2f'|format(v.profit) }} €</b> avant commissions de la plateforme.</p>{% endif %}
+{% if o.status != 'Suivi envoyé au client' %}
+<div class="row" style="margin-top:8px"><input id="ref{{ o.id }}" placeholder="N° de commande fournisseur" value="{{ o.supplier_order_ref }}"><button class="btn light" onclick="ordered({{ o.id }})">J'ai commandé chez le fournisseur</button></div>
+<div class="row" style="margin-top:8px"><input id="car{{ o.id }}" placeholder="Transporteur (ex : Colissimo)" value="{{ o.carrier }}"><input id="trk{{ o.id }}" placeholder="N° de suivi" value="{{ o.tracking_number }}"><button class="btn" onclick="ship({{ o.id }})">Envoyer le suivi au client</button></div>
+{% else %}<p class="muted">Suivi {{ o.carrier }} {{ o.tracking_number }} envoyé.</p>{% endif %}
+</div>{% else %}<p class="muted">Aucune commande pour le moment.</p>{% endfor %}
+<details class="box"><summary><b>Saisir une commande à la main (eBay, Amazon, autre)</b></summary>
+<form onsubmit="manual(event)"><div class="row" style="margin-top:8px"><input name="channel" value="ebay" placeholder="Plateforme"><input name="order_name" placeholder="N° de commande *" required></div>
+<div class="row" style="margin-top:8px"><input name="nom" placeholder="Nom du client *" required><input name="tel" placeholder="Téléphone"><input name="email" placeholder="Email"></div>
+<div class="row" style="margin-top:8px"><input name="adresse1" placeholder="Adresse *" required><input name="adresse2" placeholder="Complément"><input name="cp" placeholder="Code postal *" required><input name="ville" placeholder="Ville *" required><input name="pays" value="France"></div>
+<div class="row" style="margin-top:8px"><input name="titre" placeholder="Produit *" required><input name="sku" placeholder="SKU (pour retrouver le coût d'achat)"><input name="qte" type="number" value="1" min="1"><input name="prix" type="number" step="0.01" placeholder="Prix payé (€)"></div>
+<p><button class="btn" type="submit">Enregistrer</button></p></form></details>
+</main><div id="msg"></div>
+<script>
+function toast(t){const m=document.getElementById('msg');m.textContent=t;m.style.display='block';setTimeout(()=>m.style.display='none',4000)}
+async function call(u,o){const r=await fetch(u,o);let d={};try{d=await r.json()}catch(e){}if(!r.ok)throw new Error(d.detail||('Erreur '+r.status));return d}
+const J={'Content-Type':'application/json'};
+async function fetchOrders(){try{const d=await call('/api/orders/fetch',{method:'POST'});toast(d.new+' nouvelle(s) commande(s)'+(d.errors.length?' — '+d.errors[0]:''));setTimeout(()=>location.reload(),1200)}catch(x){toast(x.message)}}
+async function ordered(id){try{await call('/api/orders/'+id+'/ordered?ref='+encodeURIComponent(document.getElementById('ref'+id).value),{method:'POST'});location.reload()}catch(x){toast(x.message)}}
+async function ship(id){try{const d=await call('/api/orders/'+id+'/ship',{method:'POST',headers:J,body:JSON.stringify({carrier:document.getElementById('car'+id).value,tracking_number:document.getElementById('trk'+id).value,supplier_order_ref:document.getElementById('ref'+id).value})});toast(d.message);setTimeout(()=>location.reload(),1200)}catch(x){toast(x.message)}}
+async function manual(e){e.preventDefault();const b={};new FormData(e.target).forEach((v,k)=>b[k]=v);b.qte=parseInt(b.qte||'1');b.prix=parseFloat(b.prix||'0');try{await call('/api/orders/manual',{method:'POST',headers:J,body:JSON.stringify(b)});location.reload()}catch(x){toast(x.message)}}
+</script></body></html>

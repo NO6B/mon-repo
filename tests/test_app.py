@@ -30,6 +30,8 @@ def isolated_db(tmp_path, monkeypatch):
     importlib.reload(database)
     importlib.reload(models)
     importlib.reload(engine)
+    import orders
+    importlib.reload(orders)
     importlib.reload(main)
     yield main
 
@@ -461,3 +463,51 @@ def test_affiliate_ebay_search(isolated_db, monkeypatch):
     items = asyncio.run(affiliate.ebay_search("montre", {"EBAY_CAMPAIGN_ID": "123"}, {"EBAY_CLIENT_ID": "a", "EBAY_CLIENT_SECRET": "b"}))
     assert items[0]["affiliated"] and items[0]["price"] == 30.5 and items[0]["url"].startswith("https://rover")
     assert seen["ctx"] == "affiliateCampaignId=123"
+
+
+def test_orders_import_and_tracking(isolated_db, monkeypatch):
+    import json
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if p.endswith("/orders.json"):
+            return httpx.Response(200, json={"orders": [{"id": 77, "name": "#1001", "email": "a@b.fr", "total_price": "59.90",
+                "shipping_address": {"name": "Jean Dupont", "address1": "1 rue X", "zip": "75001", "city": "Paris", "country": "France", "country_code": "FR", "phone": "0102"},
+                "line_items": [{"sku": "BB-1", "title": "Montre", "quantity": 1, "price": "59.90"}]}]})
+        if p.endswith("/fulfillment_orders.json"):
+            return httpx.Response(200, json={"fulfillment_orders": [{"id": 5, "status": "open"}]})
+        if p.endswith("/fulfillments.json"):
+            body = json.loads(request.content)["fulfillment"]
+            assert body["tracking_info"]["number"] == "TRK1" and body["notify_customer"]
+            return httpx.Response(201, json={"fulfillment": {"id": 1}})
+        return httpx.Response(404)
+
+    _mock_transport(monkeypatch, handler)
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", "x.myshopify.com")
+    monkeypatch.setenv("SHOPIFY_ACCESS_TOKEN", "tok")
+    with TestClient(isolated_db.app) as client:
+        assert client.post("/api/orders/fetch").json()["new"] == 1
+        assert client.post("/api/orders/fetch").json()["new"] == 0  # pas de doublon
+        page = client.get("/commandes")
+        assert "Jean Dupont" in page.text and "avancez l'argent" in page.text
+        r = client.post("/api/orders/1/ship", json={"carrier": "Colissimo", "tracking_number": "TRK1"})
+        assert r.status_code == 200, r.text
+        assert "envoyé" in client.get("/commandes").text
+        assert client.get("/gains").status_code == 200
+
+
+def test_social_post_telegram(isolated_db, monkeypatch):
+    sent = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent["url"] = str(request.url)
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_transport(monkeypatch, handler)
+    with TestClient(isolated_db.app) as client:
+        client.post("/api/social/settings", json={"values": {"TELEGRAM_BOT_TOKEN": "123:abc", "TELEGRAM_CHAT_ID": "@c"}})
+        client.post("/api/affiliate/items", json={"title": "Montre", "url": "https://exemple.com/p", "image_url": "https://i/x.jpg"})
+        assert client.post("/api/social/post/1?network=telegram").status_code == 200
+        assert "bot123:abc/sendPhoto" in sent["url"]
+        assert client.post("/api/social/post/1?network=facebook").status_code == 400
+        assert client.get("/affiliation").status_code == 200

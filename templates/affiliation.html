@@ -33,7 +33,7 @@
 <body>
 <header>
   <h1>Mode affiliation</h1>
-  <div><a class="btn light" href="/vitrine" target="_blank">Voir ma vitrine</a> <a class="btn light" href="/">Retour au site</a></div>
+  <div><a class="btn light" href="/vitrine" target="_blank">Voir ma vitrine</a> <a class="btn light" href="/commandes">Commandes</a> <a class="btn light" href="/gains">Gagner plus</a> <a class="btn light" href="/">Retour au site</a></div>
 </header>
 <main>
   <section>
@@ -87,11 +87,32 @@
   </section>
 
   <section>
+    <h2>4. Publier automatiquement sur les réseaux sociaux</h2>
+    <p>Le site peut poster tout seul vos produits sur un canal <b>Telegram</b> et une <b>Page Facebook</b> (API officielles). Au maximum 1 publication par réseau et par heure, dans la limite par jour choisie. <b>Désactivé tant que vous ne l'activez pas.</b></p>
+    <div class="warn"><b>À savoir :</b> publier trop souvent la même chose peut être considéré comme du spam et faire bloquer le compte : restez sur 1 à 3 par jour. Les <b>publicités payantes</b> ne sont pas automatisées (elles dépensent votre argent) ; Instagram, TikTok, X et Pinterest ne sont pas inclus (accès sur validation ou payant). Chaque publication porte la mention « lien affilié ».
+      <ul><li><b>Telegram</b> : créez un bot avec @BotFather (jeton), ajoutez-le comme administrateur de votre canal, indiquez l'identifiant du canal (ex : @montruc).</li>
+      <li><b>Facebook</b> : une Page + un jeton de Page longue durée (Meta for Developers) avec le droit de publier. Dans la pratique la validation Meta demande du temps.</li>
+      <li>Adresse publique du site : seulement si la vitrine est hébergée sur internet. Sinon les liens affiliés sont postés directement.</li></ul></div>
+    <form id="soc" class="row" onsubmit="saveSoc(event)">
+      <div><label>Telegram : jeton du bot</label><input name="TELEGRAM_BOT_TOKEN" value="{{ social.get('TELEGRAM_BOT_TOKEN','') }}"></div>
+      <div><label>Telegram : canal (@nom ou identifiant)</label><input name="TELEGRAM_CHAT_ID" value="{{ social.get('TELEGRAM_CHAT_ID','') }}"></div>
+      <div><label>Facebook : identifiant de la Page</label><input name="FACEBOOK_PAGE_ID" value="{{ social.get('FACEBOOK_PAGE_ID','') }}"></div>
+      <div><label>Facebook : jeton de Page</label><input name="FACEBOOK_PAGE_TOKEN" value="{{ social.get('FACEBOOK_PAGE_TOKEN','') }}"></div>
+      <div><label>Adresse publique du site (facultatif)</label><input name="PUBLIC_URL" value="{{ social.get('PUBLIC_URL','') }}" placeholder="https://monsite.fr"></div>
+      <div><label>Publications max par jour</label><input name="SOCIAL_POSTS_PER_DAY" type="number" min="1" max="10" value="{{ social.get('SOCIAL_POSTS_PER_DAY','3') }}"></div>
+      <div><label>Publication automatique</label><select name="SOCIAL_AUTO" style="width:100%;padding:9px;border:1px solid var(--line);border-radius:10px"><option value="false">Désactivée</option><option value="true" {{ 'selected' if social.get('SOCIAL_AUTO')=='true' else '' }}>Activée</option></select></div>
+      <div style="flex:0 0 auto;align-self:end"><button class="btn" type="submit">Enregistrer</button></div>
+    </form>
+    <p class="muted">Réseaux prêts : {{ nets|join(', ') if nets else 'aucun' }}.</p>
+    {% for p in posts %}<p class="muted" style="margin:2px 0">{{ p.network }} · produit #{{ p.item_id }} · {{ 'OK' if p.ok else 'ÉCHEC : ' ~ p.message[:120] }}</p>{% endfor %}
+  </section>
+
+  <section>
     <h2>Ma vitrine ({{ items|length }})</h2>
     {% if items %}
     <table><tr><th>Produit</th><th>Source</th><th>Clics</th><th></th></tr>
       {% for it in items %}
-      <tr><td>{{ it.title[:70] }}</td><td>{{ it.source }}</td><td>{{ it.clicks }}</td><td><button class="btn light sm" onclick="del({{ it.id }})">Retirer</button></td></tr>
+      <tr><td>{{ it.title[:70] }}</td><td>{{ it.source }}</td><td>{{ it.clicks }}</td><td>{% for n in nets %}<button class="btn light sm" onclick="post({{ it.id }},'{{ n }}')">Poster {{ n }}</button> {% endfor %}<button class="btn light sm" onclick="del({{ it.id }})">Retirer</button></td></tr>
       {% endfor %}
     </table>
     <p class="muted">Les clics sont comptés ici ; les ventes et commissions se voient dans le tableau de bord de votre réseau d'affiliation.</p>
@@ -118,6 +139,9 @@
   async function addManual(e){ e.preventDefault(); const f=new FormData(e.target);
     const body={title:f.get('title'),url:f.get('url'),image_url:f.get('image_url')||'',price:f.get('price')?parseFloat(f.get('price')):null,already_affiliated:!!f.get('aff')};
     try{ await call('/api/affiliate/items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); location.reload(); }catch(x){toast(x.message);} }
+  async function saveSoc(e){ e.preventDefault(); const v={}; new FormData(e.target).forEach((x,k)=>v[k]=x);
+    try{ await call('/api/social/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({values:v})}); toast('Enregistré'); setTimeout(()=>location.reload(),700);}catch(x){toast(x.message);} }
+  async function post(id,n){ try{ const d=await call('/api/social/post/'+id+'?network='+n,{method:'POST'}); toast(n+' : '+d.message); }catch(x){toast(x.message);} }
   async function del(id){ try{ await call('/api/affiliate/items/'+id,{method:'DELETE'}); location.reload(); }catch(x){toast(x.message);} }
 </script>
 </body>

@@ -59,3 +59,12 @@ entrent dans le calcul de la marge. Les produits sans stock, sans image ou sans 
   identifiants `EBAY_*_POLICY_ID` de votre compte.
 * Un produit qui disparaît du catalogue fournisseur n'est pas retiré automatiquement ; seule une rupture de
   stock déclenche la protection.
+
+
+## Commandes, affiliation et réseaux sociaux
+
+- **/commandes** : import automatique des commandes payées (Shopify, WooCommerce), fiche avec l'adresse du client et le coût d'achat, puis envoi du numéro de suivi au client. Le site **ne passe pas** la commande chez le fournisseur à votre place (cela dépense votre argent) : vous commandez et payez vous-même, donc vous avancez la trésorerie.
+- **/affiliation** : vitrine publique **/vitrine** de liens affiliés (recherche eBay Browse, liens Amazon avec votre tag, autres réseaux), compteur de clics.
+- **Réseaux sociaux** : publication automatique (désactivée par défaut) sur Telegram et une Page Facebook, 1 par heure maximum. Pas de publicité payante automatique.
+- **/gains** : tour d'horizon honnête des moyens de gagner de l'argent et de ce qu'il faut avancer.
+- Non testé en conditions réelles : seuls des appels simulés ont validé le code (Shopify commandes/suivi, WooCommerce, eBay Browse, Telegram, Facebook).

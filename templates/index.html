@@ -157,7 +157,7 @@
 <body class="min-h-screen">
   <div id="app-shell">
 {% set prereq = {
- 'shopify': {'level':'prep','title':'Préparation nécessaire avant','steps':['Créer votre boutique Shopify (un compte seul ne suffit pas : il faut une boutique).','Sur dev.shopify.com (Dev Dashboard), créer une application dans la MÊME organisation que la boutique.','Dans la version de l\'application, ajouter les droits : write_products, write_inventory, read_locations.','Installer l\'application sur votre boutique.','Copier le Client ID et le Client Secret ici, avec l\'adresse xxx.myshopify.com.']},
+ 'shopify': {'level':'prep','title':'Préparation nécessaire avant','steps':['Créer votre boutique Shopify (un compte seul ne suffit pas : il faut une boutique).','Sur dev.shopify.com (Dev Dashboard), créer une application dans la MÊME organisation que la boutique.','Dans la version de l\'application, ajouter les droits : write_products, write_inventory, read_locations, read_orders, write_merchant_managed_fulfillment_orders (ces deux derniers servent aux commandes et au suivi).','Installer l\'application sur votre boutique.','Copier le Client ID et le Client Secret ici, avec l\'adresse xxx.myshopify.com.']},
  'woocommerce': {'level':'prep','title':'Préparation nécessaire avant','steps':['Avoir un site WordPress avec WooCommerce installé, en ligne et en HTTPS.','Dans WooCommerce : Réglages > Avancé > API REST > Ajouter une clé, avec les droits Lecture/Écriture.','Copier la clé et le secret ici, avec l\'adresse du site.']},
  'ebay': {'level':'prep','title':'Préparation nécessaire avant','steps':['Avoir un compte vendeur eBay actif.','Créer un compte développeur eBay et une application (Client ID / Secret).','Autoriser votre compte vendeur pour obtenir le jeton de rafraîchissement (refresh token).','Créer vos politiques de paiement, retour et expédition dans votre compte vendeur, puis renseigner leurs identifiants.']},
  'amazon': {'level':'prep','title':'Préparation nécessaire avant','steps':['Avoir un compte vendeur Amazon professionnel validé.','S\'enregistrer comme développeur SP-API et créer une application (identifiants LWA).','Autoriser l\'application sur votre compte vendeur pour obtenir le refresh token.','Certaines catégories exigent l\'accord d\'Amazon avant de vendre.']},
@@ -223,7 +223,9 @@
             <span>Publier les produits prêts</span>
             <span class="count">{{ stats.ready }}</span>
           </button>
+          <a href="/commandes" class="btn">Commandes</a>
           <a href="/affiliation" class="btn">Affiliation</a>
+          <a href="/gains" class="btn">Gagner plus</a>
           <button type="button" onclick="openWelcome()" class="btn">Aide</button>
           <button
             type="button"
@@ -1169,7 +1171,7 @@
           <ul class="mt-4 space-y-2.5 text-sm">
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Rien d'autre qu'un compte</b> : BigBuy et CJ Dropshipping (vous générez une clé API dans votre compte).</span></li>
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Aucun compte</b> : un flux JSON ou CSV (juste son adresse).</span></li>
-            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Shopify : préparation obligatoire</b>. Créez d'abord la boutique, puis une application sur dev.shopify.com (même organisation) avec les droits write_products, write_inventory et read_locations, et installez-la sur la boutique.</span></li>
+            <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>Shopify : préparation obligatoire</b>. Créez d'abord la boutique, puis une application sur dev.shopify.com (même organisation) avec les droits write_products, write_inventory, read_locations, read_orders et write_merchant_managed_fulfillment_orders, et installez-la sur la boutique.</span></li>
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>WooCommerce</b> : un site WordPress avec WooCommerce en ligne, puis une clé API REST.</span></li>
             <li class="flex gap-3"><span class="mt-1.5 w-2 h-2 rounded-full bg-brand flex-none"></span><span><b>eBay et Amazon</b> : compte vendeur validé, compte développeur, autorisation de l'application. Plus long, à faire en dernier.</span></li>
           </ul>

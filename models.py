@@ -239,3 +239,43 @@ class AffiliateItem(Base):
     currency: Mapped[str] = mapped_column(String(8), default="EUR", nullable=False)
     clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+ORDER_NEW = "À commander"
+ORDER_ORDERED = "Commandée chez le fournisseur"
+ORDER_SHIPPED = "Suivi envoyé au client"
+ORDER_ERROR = "Erreur"
+
+
+class CustomerOrder(Base):
+    """Commande client reçue sur une boutique (ou saisie à la main) à faire livrer par le fournisseur."""
+
+    __tablename__ = "customer_orders"
+    __table_args__ = (UniqueConstraint("channel", "external_order_id", name="uq_order_channel_ext"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    external_order_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    order_name: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(64), default=ORDER_NEW, nullable=False)
+    customer_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # nom, adresse, tel, email
+    lines_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # sku, titre, quantité, prix
+    total: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    supplier_order_ref: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    carrier: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    tracking_number: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class SocialPost(Base):
+    """Historique des publications automatiques sur les réseaux sociaux."""
+
+    __tablename__ = "social_posts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    item_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    network: Mapped[str] = mapped_column(String(32), nullable=False)
+    ok: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    posted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

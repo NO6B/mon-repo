@@ -143,6 +143,46 @@ async def scheduled_supplier_sync_job() -> None:
                 await run_stock_protection_cycle(db, settings)
 
 
+async def scheduled_orders_job() -> None:
+    """Importe les nouvelles commandes payées (Shopify, WooCommerce) pour préparer leur traitement."""
+    from orders import OrderError, fetch_shopify_orders, fetch_woo_orders
+
+    with SessionLocal() as db:
+        cfgs = get_channel_configs_map(db)
+        for fn in (fetch_shopify_orders, fetch_woo_orders):
+            try:
+                await fn(db, cfgs)
+            except (OrderError, httpx.HTTPError):
+                db.rollback()
+
+
+async def scheduled_social_job() -> None:
+    """Publie au plus 1 produit par réseau et par heure, dans la limite quotidienne choisie (désactivé par défaut)."""
+    from social import NETWORKS, SOCIAL_CONFIG_KEY, SocialError, configured, post_item
+    from models import SocialPost
+
+    with SessionLocal() as db:
+        cfg = get_channel_configs_map(db).get(SOCIAL_CONFIG_KEY, {})
+        if cfg.get("SOCIAL_AUTO", "").lower() != "true":
+            return
+        limit = max(1, min(int(cfg.get("SOCIAL_POSTS_PER_DAY", "3") or 3), 10))
+        since = datetime.now(timezone.utc) - timedelta(hours=24)
+        for net in [n for n in NETWORKS if n in configured(cfg)]:
+            if db.query(SocialPost).filter(SocialPost.network == net, SocialPost.ok.is_(True), SocialPost.posted_at >= since).count() >= limit:
+                continue
+            done = {r[0] for r in db.query(SocialPost.item_id).filter(SocialPost.network == net)}
+            item = next((i for i in db.query(AffiliateItem).order_by(AffiliateItem.id) if i.id not in done), None)
+            if item is None:
+                continue
+            try:
+                msg = await post_item(net, item, cfg)
+                ok = True
+            except (SocialError, httpx.HTTPError) as exc:
+                msg, ok = str(exc), False
+            db.add(SocialPost(item_id=item.id, network=net, ok=ok, message=msg[:500]))
+            db.commit()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
@@ -176,6 +216,10 @@ async def lifespan(_: FastAPI):
             coalesce=True,
             **sync_job_kwargs,
         )
+        scheduler.add_job(scheduled_orders_job, trigger="interval", minutes=max(5, int(os.getenv("ORDERS_SYNC_MINUTES", "10") or 10)),
+                          id="orders_job", replace_existing=True, max_instances=1, coalesce=True)
+        scheduler.add_job(scheduled_social_job, trigger="interval", minutes=60, id="social_job",
+                          replace_existing=True, max_instances=1, coalesce=True)
         scheduler.start()
 
     try:
@@ -833,7 +877,7 @@ from affiliate import (  # noqa: E402
     ebay_search,
     is_http_url,
 )
-from models import AffiliateItem  # noqa: E402
+from models import AffiliateItem, CustomerOrder, SocialPost  # noqa: E402
 
 
 class AffiliateItemPayload(BaseModel):
@@ -862,7 +906,10 @@ async def affiliation_admin(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         request,
         "affiliation.html",
-        {"request": request, "cfg": cfg, "items": items, "ebay_ready": bool(_ebay_cfg(db).get("EBAY_CLIENT_ID"))},
+        {"request": request, "cfg": cfg, "items": items, "ebay_ready": bool(_ebay_cfg(db).get("EBAY_CLIENT_ID")),
+         "social": {k: ("•••• enregistré" if k.endswith("TOKEN") and v else v) for k, v in get_channel_configs_map(db).get("social", {}).items()},
+         "nets": social_configured(get_channel_configs_map(db).get("social", {})),
+         "posts": db.query(SocialPost).order_by(SocialPost.id.desc()).limit(8).all()},
     )
 
 
@@ -938,3 +985,133 @@ async def affiliate_delete_item(item_id: int, db: Session = Depends(get_db)):
     db.delete(item)
     db.commit()
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Commandes clients (import, fiche fournisseur, envoi du suivi)
+# ---------------------------------------------------------------------------
+from models import ORDER_ORDERED, ORDER_SHIPPED  # noqa: E402
+from orders import OrderError, fetch_shopify_orders, fetch_woo_orders, order_view, push_tracking  # noqa: E402
+
+
+class ManualOrderPayload(BaseModel):
+    channel: str = "ebay"
+    order_name: str
+    nom: str
+    adresse1: str
+    adresse2: str = ""
+    cp: str
+    ville: str
+    pays: str = "France"
+    tel: str = ""
+    email: str = ""
+    sku: str = ""
+    titre: str
+    qte: int = 1
+    prix: float = 0.0
+
+
+class TrackingPayload(BaseModel):
+    carrier: str = ""
+    tracking_number: str
+    supplier_order_ref: str = ""
+
+
+@app.get("/commandes", response_class=HTMLResponse)
+async def orders_page(request: Request, db: Session = Depends(get_db)):
+    rows = db.query(CustomerOrder).order_by(CustomerOrder.id.desc()).limit(200).all()
+    return templates.TemplateResponse(request, "commandes.html", {"request": request, "orders": [order_view(db, o) for o in rows]})
+
+
+@app.post("/api/orders/fetch")
+async def orders_fetch(db: Session = Depends(get_db)):
+    cfgs = get_channel_configs_map(db)
+    out: dict[str, Any] = {"new": 0, "errors": []}
+    for fn in (fetch_shopify_orders, fetch_woo_orders):
+        try:
+            out["new"] += await fn(db, cfgs)
+        except (OrderError, httpx.HTTPError) as exc:
+            db.rollback()
+            out["errors"].append(str(exc))
+    return out
+
+
+@app.post("/api/orders/manual")
+async def orders_manual(p: ManualOrderPayload, db: Session = Depends(get_db)):
+    from orders import _save_order
+
+    customer = {"nom": p.nom, "adresse1": p.adresse1, "adresse2": p.adresse2, "cp": p.cp, "ville": p.ville,
+                "pays": p.pays, "pays_code": "", "tel": p.tel, "email": p.email}
+    lines = [{"sku": p.sku, "titre": p.titre, "qte": max(1, p.qte), "prix": p.prix}]
+    if not _save_order(db, p.channel, p.order_name.strip(), p.order_name.strip(), customer, lines, p.prix * max(1, p.qte)):
+        raise HTTPException(status_code=409, detail="Commande déjà enregistrée")
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/orders/{order_id}/ordered")
+async def order_mark_ordered(order_id: int, ref: str = "", db: Session = Depends(get_db)):
+    o = db.get(CustomerOrder, order_id)
+    if o is None:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    o.status, o.supplier_order_ref = ORDER_ORDERED, ref.strip()
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/orders/{order_id}/ship")
+async def order_ship(order_id: int, p: TrackingPayload, db: Session = Depends(get_db)):
+    o = db.get(CustomerOrder, order_id)
+    if o is None:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    if not p.tracking_number.strip():
+        raise HTTPException(status_code=400, detail="Numéro de suivi obligatoire")
+    o.carrier, o.tracking_number = p.carrier.strip(), p.tracking_number.strip()
+    if p.supplier_order_ref.strip():
+        o.supplier_order_ref = p.supplier_order_ref.strip()
+    try:
+        msg = await push_tracking(db, o, get_channel_configs_map(db))
+    except (OrderError, httpx.HTTPError) as exc:
+        o.last_error = str(exc)[:500]
+        db.commit()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if o.channel not in ("shopify", "woocommerce"):
+        o.status = ORDER_SHIPPED
+        db.commit()
+    return {"message": msg}
+
+
+# ---------------------------------------------------------------------------
+# Réseaux sociaux (publication automatique de la vitrine)
+# ---------------------------------------------------------------------------
+from social import NETWORKS, SOCIAL_CONFIG_KEY, SocialError, configured as social_configured, post_item  # noqa: E402
+
+
+@app.post("/api/social/settings")
+async def social_settings(payload: ChannelCredentialsPayload, db: Session = Depends(get_db)):
+    keys = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "FACEBOOK_PAGE_ID", "FACEBOOK_PAGE_TOKEN", "PUBLIC_URL", "SOCIAL_AUTO", "SOCIAL_POSTS_PER_DAY"}
+    _store_config(db, SOCIAL_CONFIG_KEY, payload, {"TELEGRAM_BOT_TOKEN", "FACEBOOK_PAGE_TOKEN"}, keys)
+    return {"ok": True, "networks": social_configured(get_channel_configs_map(db).get(SOCIAL_CONFIG_KEY, {}))}
+
+
+@app.post("/api/social/post/{item_id}")
+async def social_post_now(item_id: int, network: str, db: Session = Depends(get_db)):
+    cfg = get_channel_configs_map(db).get(SOCIAL_CONFIG_KEY, {})
+    item = db.get(AffiliateItem, item_id)
+    if item is None or network not in NETWORKS or network not in social_configured(cfg):
+        raise HTTPException(status_code=400, detail="Produit ou réseau non configuré")
+    try:
+        msg = await post_item(network, item, cfg)
+        ok = True
+    except (SocialError, httpx.HTTPError) as exc:
+        msg, ok = str(exc), False
+    db.add(SocialPost(item_id=item.id, network=network, ok=ok, message=msg[:500]))
+    db.commit()
+    if not ok:
+        raise HTTPException(status_code=502, detail=msg)
+    return {"message": msg}
+
+
+@app.get("/gains", response_class=HTMLResponse)
+async def gains_page(request: Request):
+    return templates.TemplateResponse(request, "gains.html", {"request": request})
