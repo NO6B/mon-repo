@@ -9,7 +9,7 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from connectors import JsonFeedSupplierConnector, SupplierProductRecord
+from connectors import SupplierProductRecord
 from models import (
     CHANNELS,
     STATUS_API_ERROR,
@@ -24,14 +24,14 @@ from models import (
     utc_now,
 )
 from publishers import ConnectionStatus, build_publisher, is_valid_gtin
+from suppliers import PROVIDERS, supplier_config_key
 
 
 def ensure_settings(db: Session) -> AppSettings:
     """Recupere ou cree la ligne de configuration globale (id=1)."""
     settings = db.get(AppSettings, 1)
     if settings is None:
-        default_dry_run = os.getenv("DEFAULT_DRY_RUN", "true").lower() != "false"
-        settings = AppSettings(id=1, dry_run=default_dry_run)
+        settings = AppSettings(id=1)
         db.add(settings)
         db.commit()
         db.refresh(settings)
@@ -155,7 +155,6 @@ def _add_log(
     product_id: Optional[int],
     channel: str,
     action: str,
-    dry_run: bool,
     success: bool,
     message: str,
     payload: Optional[dict[str, Any]] = None,
@@ -183,7 +182,7 @@ def _add_log(
             product_id=product_id,
             channel=channel,
             action=action,
-            mode="dry_run" if dry_run else "live",
+            mode="live",
             success=success,
             message=message,
             payload_preview=preview,
@@ -196,7 +195,7 @@ async def check_all_connections(db: Session, settings: AppSettings) -> dict[str,
     configs = get_channel_configs_map(db)
     statuses: dict[str, ConnectionStatus] = {}
     for ch in CHANNELS:
-        publisher = build_publisher(ch, dry_run=settings.dry_run, channel_configs=configs)
+        publisher = build_publisher(ch, channel_configs=configs)
         st = await publisher.check_connection()
         statuses[ch] = st
 
@@ -225,7 +224,7 @@ async def publish_product(
         msg = "Aucun canal cible sélectionné."
         product.status = STATUS_API_ERROR
         product.last_error = msg
-        _add_log(db, product.id, "system", action_label, settings.dry_run, False, msg)
+        _add_log(db, product.id, "system", action_label, False, msg)
         db.commit()
         return {"success": False, "errors": [msg], "published_channels": []}
 
@@ -234,7 +233,7 @@ async def publish_product(
     published_channels: list[str] = []
 
     for channel in selected:
-        publisher = build_publisher(channel, dry_run=settings.dry_run, channel_configs=configs)
+        publisher = build_publisher(channel, channel_configs=configs)
         offer = product.offer_for(channel)
         if offer is None:
             offer = ChannelOffer(product_id=product.id, channel=channel)
@@ -242,14 +241,13 @@ async def publish_product(
             db.flush()
 
         result = await publisher.publish_listing(product, offer)
-        offer.is_dry_run = result.is_dry_run
         offer.last_synced_at = utc_now()
 
         if result.success:
             offer.status = STATUS_PUBLISHED
             offer.external_listing_id = result.external_listing_id or offer.external_listing_id
             offer.external_inventory_id = result.external_inventory_id or offer.external_inventory_id
-            offer.external_url = "" if result.is_dry_run else (result.external_url or offer.external_url)
+            offer.external_url = result.external_url or offer.external_url
             offer.published_price = product.sell_price
             offer.published_stock = product.stock
             offer.last_error = ""
@@ -264,7 +262,6 @@ async def publish_product(
             product.id,
             channel,
             action_label,
-            result.is_dry_run,
             result.success,
             result.message,
             payload=result.payload_sent,
@@ -310,7 +307,6 @@ async def unpublish_product(
             product.id,
             "system",
             reason,
-            settings.dry_run,
             True,
             "Produit mis en pause (aucune annonce externe active).",
         )
@@ -319,7 +315,7 @@ async def unpublish_product(
 
     errors: list[str] = []
     for offer in active_offers:
-        publisher = build_publisher(offer.channel, dry_run=settings.dry_run, channel_configs=configs)
+        publisher = build_publisher(offer.channel, channel_configs=configs)
         result = await publisher.unpublish_listing(offer)
         offer.last_synced_at = utc_now()
         if result.success:
@@ -336,7 +332,6 @@ async def unpublish_product(
             product.id,
             offer.channel,
             reason,
-            result.is_dry_run,
             result.success,
             result.message,
             result.payload_sent,
@@ -427,38 +422,8 @@ async def evaluate_auto_publish(
 async def run_stock_protection_cycle(
     db: Session,
     settings: AppSettings,
-    forced_zero_product_id: Optional[int] = None,
 ) -> dict[str, int]:
-    """Verifie les stocks fournisseurs et protege les annonces actives en cas de rupture."""
-    feed_url = os.getenv("SUPPLIER_FEED_URL", "").strip()
-    feed_token = os.getenv("SUPPLIER_FEED_TOKEN", "").strip()
-
-    if feed_url:
-        try:
-            connector = JsonFeedSupplierConnector(feed_url, feed_token)
-            records = await connector.fetch_products()
-            for rec in records:
-                existing = db.scalar(select(Product).where(Product.sku == rec.sku))
-                if existing is not None:
-                    existing.supplier_stock = rec.stock
-                    existing.stock = rec.stock
-        except Exception as exc:
-            _add_log(
-                db,
-                None,
-                "system",
-                "protection_feed_error",
-                settings.dry_run,
-                False,
-                f"Échec lecture flux fournisseur : {exc}",
-            )
-
-    if forced_zero_product_id is not None:
-        forced = db.get(Product, forced_zero_product_id)
-        if forced is not None:
-            forced.supplier_stock = 0
-            forced.stock = 0
-
+    """Protège les annonces actives dont le stock fournisseur est épuisé (dépublie ou met le stock à 0)."""
     configs = get_channel_configs_map(db)
     products = db.scalars(select(Product)).all()
     protected_products = 0
@@ -476,7 +441,7 @@ async def run_stock_protection_cycle(
         had_error = False
 
         for offer in active_offers:
-            publisher = build_publisher(offer.channel, dry_run=settings.dry_run, channel_configs=configs)
+            publisher = build_publisher(offer.channel, channel_configs=configs)
             if settings.stock_protection_mode == "zero_stock":
                 result = await publisher.update_stock_price(offer)
                 new_offer_status = STATUS_PAUSED
@@ -500,7 +465,6 @@ async def run_stock_protection_cycle(
                 product.id,
                 offer.channel,
                 "protection_out_of_stock",
-                result.is_dry_run,
                 result.success,
                 f"[Protection rupture] {result.message}",
                 result.payload_sent,
@@ -526,16 +490,16 @@ async def verify_product_offers(
 ) -> dict[str, Any]:
     """Interroge les API distantes pour verifier en direct l'existence et les URLs des annonces."""
     configs = get_channel_configs_map(db)
-    live_offers = [o for o in product.offers if o.external_listing_id and not o.is_dry_run]
+    live_offers = [o for o in product.offers if o.external_listing_id]
     if not live_offers:
         return {
             "verified": [],
-            "message": "Aucune annonce publiée en mode réel à vérifier pour ce produit.",
+            "message": "Aucune annonce publiée à vérifier pour ce produit.",
         }
 
     verified: list[dict[str, Any]] = []
     for offer in live_offers:
-        publisher = build_publisher(offer.channel, dry_run=False, channel_configs=configs)
+        publisher = build_publisher(offer.channel, channel_configs=configs)
         res = await publisher.verify_listing(offer)
         offer.last_synced_at = utc_now()
         if res.success:
@@ -550,7 +514,6 @@ async def verify_product_offers(
             product.id,
             offer.channel,
             "verify",
-            False,
             res.success,
             res.message,
             raw_response=res.raw_response,
@@ -573,3 +536,98 @@ async def verify_product_offers(
     db.commit()
     db.refresh(product)
     return {"verified": verified}
+
+
+def _set_supplier_status(db: Session, provider_key: str, ok: bool, message: str) -> None:
+    """Enregistre le dernier état de synchronisation d'un fournisseur."""
+    row_key = supplier_config_key(provider_key)
+    row = db.get(ChannelConfig, row_key)
+    if row is None:
+        row = ChannelConfig(channel=row_key)
+        db.add(row)
+    row.connection_ok = ok
+    row.connection_message = message[:255]
+    row.last_checked_at = utc_now()
+
+
+async def push_offer_updates(db: Session, products: list[Product], settings: AppSettings) -> int:
+    """Répercute prix et stock sur les annonces publiées dont les valeurs distantes sont périmées."""
+    configs = get_channel_configs_map(db)
+    updated = 0
+    for product in products:
+        if product.stock <= 0:
+            continue  # la protection rupture s'en occupe
+        for offer in product.offers:
+            if offer.status != STATUS_PUBLISHED or not offer.external_listing_id:
+                continue
+            stale = (
+                offer.published_stock != product.stock
+                or abs((offer.published_price or 0.0) - product.sell_price) > 0.005
+            )
+            if not stale:
+                continue
+            publisher = build_publisher(offer.channel, channel_configs=configs)
+            result = await publisher.update_stock_price(offer)
+            offer.last_synced_at = utc_now()
+            if result.success:
+                offer.published_stock = product.stock
+                offer.published_price = product.sell_price
+                offer.last_error = ""
+                updated += 1
+            else:
+                offer.last_error = result.message
+            _add_log(
+                db, product.id, offer.channel, "stock_price_sync", result.success,
+                result.message, payload=result.payload_sent, http_status=result.http_status,
+            )
+    db.commit()
+    return updated
+
+
+async def sync_suppliers(
+    db: Session,
+    settings: AppSettings,
+    only: Optional[str] = None,
+) -> dict[str, Any]:
+    """Récupère les produits de tous les fournisseurs configurés, met à jour le catalogue puis les annonces."""
+    configs = get_channel_configs_map(db)
+    limit = max(1, int(os.getenv("SYNC_MAX_PRODUCTS", "100") or 100))
+    summary: dict[str, Any] = {
+        "sources": {},
+        "imported": 0,
+        "created": 0,
+        "auto_published": 0,
+        "offers_updated": 0,
+    }
+    touched: list[Product] = []
+
+    for key, cls in PROVIDERS.items():
+        if only and key != only:
+            continue
+        provider = cls(configs.get(supplier_config_key(key), {}))
+        if not provider.is_configured:
+            continue
+        try:
+            records = await provider.fetch_products(limit)
+            created = 0
+            for rec in records:
+                prod, is_new = upsert_product_from_record(db, rec, settings)
+                touched.append(prod)
+                created += 1 if is_new else 0
+            message = f"{len(records)} produit(s) synchronisé(s), {created} nouveau(x)."
+            _set_supplier_status(db, key, True, message)
+            _add_log(db, None, key, "supplier_sync", True, message)
+            summary["sources"][key] = {"ok": True, "message": message}
+            summary["imported"] += len(records)
+            summary["created"] += created
+        except Exception as exc:  # une source en échec ne bloque pas les autres
+            message = f"Échec de synchronisation : {exc}"
+            _set_supplier_status(db, key, False, message)
+            _add_log(db, None, key, "supplier_sync", False, message)
+            summary["sources"][key] = {"ok": False, "message": message}
+        db.commit()
+
+    if touched:
+        summary["auto_published"] = await evaluate_auto_publish(db, touched, settings)
+        summary["offers_updated"] = await push_offer_updates(db, touched, settings)
+    return summary

@@ -2,28 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import os
+import secrets
+from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
-from connectors import (
-    CsvSupplierConnector,
-    DemoSupplierConnector,
-    JsonFeedSupplierConnector,
-    parse_csv_products,
-)
+from connectors import JsonFeedSupplierConnector, parse_csv_products
 from publishers import build_publisher
+from suppliers import PROVIDERS, supplier_config_key
 from database import SessionLocal, get_db, init_db
 from engine import (
     bulk_publish_ready,
@@ -34,6 +35,7 @@ from engine import (
     publish_product,
     recalculate_product_metrics,
     run_stock_protection_cycle,
+    sync_suppliers,
     unpublish_product,
     upsert_product_from_record,
     verify_product_offers,
@@ -54,14 +56,10 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
-SAMPLE_CSV_PATH = BASE_DIR / "sample_products.csv"
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 scheduler = AsyncIOScheduler()
-
-
-class ModeUpdatePayload(BaseModel):
-    dry_run: bool
+sync_lock = asyncio.Lock()
 
 
 class AutoSettingsPayload(BaseModel):
@@ -127,43 +125,107 @@ class ChannelCredentialsPayload(BaseModel):
 
 
 async def scheduled_protection_job() -> None:
-    """Tache planifiee toutes les 15 minutes : protection contre les ruptures fournisseurs."""
-    with SessionLocal() as db:
-        settings = ensure_settings(db)
-        if settings.stock_protection_enabled:
-            await run_stock_protection_cycle(db, settings)
+    """Tâche planifiée : protection contre les ruptures fournisseurs (stock déjà synchronisé en base)."""
+    async with sync_lock:
+        with SessionLocal() as db:
+            settings = ensure_settings(db)
+            if settings.stock_protection_enabled:
+                await run_stock_protection_cycle(db, settings)
 
 
-def _seed_initial_catalog() -> None:
-    """Charge sample_products.csv au premier demarrage si la base est vide."""
+async def scheduled_supplier_sync_job() -> None:
+    """Tâche planifiée : récupération automatique des produits, prix et stocks chez les fournisseurs."""
+    async with sync_lock:
+        with SessionLocal() as db:
+            settings = ensure_settings(db)
+            await sync_suppliers(db, settings)
+            if settings.stock_protection_enabled:
+                await run_stock_protection_cycle(db, settings)
+
+
+async def scheduled_orders_job() -> None:
+    """Importe les nouvelles commandes payées (Shopify, WooCommerce) pour préparer leur traitement."""
+    from orders import OrderError, fetch_shopify_orders, fetch_woo_orders
+
     with SessionLocal() as db:
-        settings = ensure_settings(db)
-        count = db.scalar(select(func.count(Product.id))) or 0
-        if count == 0 and SAMPLE_CSV_PATH.exists():
-            connector = CsvSupplierConnector(SAMPLE_CSV_PATH)
-            for rec in connector.load_products():
-                upsert_product_from_record(db, rec, settings)
+        cfgs = get_channel_configs_map(db)
+        for fn in (fetch_shopify_orders, fetch_woo_orders):
+            try:
+                await fn(db, cfgs)
+            except (OrderError, httpx.HTTPError):
+                db.rollback()
+        from fulfill import refresh_cj_tracking
+
+        try:
+            await refresh_cj_tracking(db, cfgs)
+        except Exception:  # noqa: BLE001 - ne doit jamais bloquer le planificateur
+            db.rollback()
+
+
+async def scheduled_social_job() -> None:
+    """Publie au plus 1 produit par réseau et par heure, dans la limite quotidienne choisie (désactivé par défaut)."""
+    from social import NETWORKS, SOCIAL_CONFIG_KEY, SocialError, configured, post_item
+    from models import SocialPost
+
+    with SessionLocal() as db:
+        cfg = get_channel_configs_map(db).get(SOCIAL_CONFIG_KEY, {})
+        if cfg.get("SOCIAL_AUTO", "").lower() != "true":
+            return
+        limit = max(1, min(int(cfg.get("SOCIAL_POSTS_PER_DAY", "3") or 3), 10))
+        since = datetime.now(timezone.utc) - timedelta(hours=24)
+        for net in [n for n in NETWORKS if n in configured(cfg)]:
+            if db.query(SocialPost).filter(SocialPost.network == net, SocialPost.ok.is_(True), SocialPost.posted_at >= since).count() >= limit:
+                continue
+            done = {r[0] for r in db.query(SocialPost.item_id).filter(SocialPost.network == net)}
+            item = next((i for i in db.query(AffiliateItem).order_by(AffiliateItem.id) if i.id not in done), None)
+            if item is None:
+                continue
+            try:
+                msg = await post_item(net, item, cfg)
+                ok = True
+            except (SocialError, httpx.HTTPError) as exc:
+                msg, ok = str(exc), False
+            db.add(SocialPost(item_id=item.id, network=net, ok=ok, message=msg[:500]))
             db.commit()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    _seed_initial_catalog()
 
     with SessionLocal() as db:
         settings = ensure_settings(db)
         await check_all_connections(db, settings)
-        interval_minutes = max(1, int(settings.protection_interval_minutes or 15))
+        protection_minutes = max(1, int(settings.protection_interval_minutes or 15))
+    sync_minutes = max(5, int(os.getenv("SYNC_INTERVAL_MINUTES", "30") or 30))
 
     if not scheduler.running:
         scheduler.add_job(
             scheduled_protection_job,
             trigger="interval",
-            minutes=interval_minutes,
+            minutes=protection_minutes,
             id="stock_protection_job",
             replace_existing=True,
+            max_instances=1,
+            coalesce=True,
         )
+        sync_job_kwargs: dict[str, Any] = {}
+        if os.getenv("SYNC_ON_START", "true").lower() != "false":
+            sync_job_kwargs["next_run_time"] = datetime.now(timezone.utc) + timedelta(seconds=10)
+        scheduler.add_job(
+            scheduled_supplier_sync_job,
+            trigger="interval",
+            minutes=sync_minutes,
+            id="supplier_sync_job",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            **sync_job_kwargs,
+        )
+        scheduler.add_job(scheduled_orders_job, trigger="interval", minutes=max(5, int(os.getenv("ORDERS_SYNC_MINUTES", "10") or 10)),
+                          id="orders_job", replace_existing=True, max_instances=1, coalesce=True)
+        scheduler.add_job(scheduled_social_job, trigger="interval", minutes=60, id="social_job",
+                          replace_existing=True, max_instances=1, coalesce=True)
         scheduler.start()
 
     try:
@@ -181,6 +243,31 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def optional_basic_auth(request: Request, call_next):
+    """Protège l'application par mot de passe si APP_PASSWORD est défini dans l'environnement."""
+    password = os.getenv("APP_PASSWORD", "")
+    if not password:
+        return await call_next(request)
+    # La vitrine d'affiliation est publique (c'est son but) ; l'administration reste protégée.
+    if request.url.path == "/vitrine" or request.url.path.startswith("/go/"):
+        return await call_next(request)
+    expected_user = os.getenv("APP_USER", "admin")
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("basic "):
+        try:
+            user, _, pwd = base64.b64decode(header[6:]).decode("utf-8").partition(":")
+        except (ValueError, UnicodeDecodeError):
+            user, pwd = "", ""
+        if secrets.compare_digest(user, expected_user) and secrets.compare_digest(pwd, password):
+            return await call_next(request)
+    return Response(
+        status_code=401,
+        content="Authentification requise",
+        headers={"WWW-Authenticate": 'Basic realm="OmniMargin Publisher"'},
+    )
+
+
 def _mask_secret(value: str) -> str:
     if not value:
         return ""
@@ -195,7 +282,9 @@ def _build_channel_fields_for_ui(db: Session) -> dict[str, list[dict[str, Any]]]
     schema: dict[str, list[tuple[str, str, bool]]] = {
         "shopify": [
             ("SHOPIFY_STORE_DOMAIN", "Domaine boutique (ex: ma-boutique.myshopify.com)", False),
-            ("SHOPIFY_ACCESS_TOKEN", "Admin API Access Token", True),
+            ("SHOPIFY_CLIENT_ID", "Client ID (Dev Dashboard > Paramètres)", False),
+            ("SHOPIFY_CLIENT_SECRET", "Client Secret (Dev Dashboard > Paramètres)", True),
+            ("SHOPIFY_ACCESS_TOKEN", "Ou ancien jeton shpat_… (boutiques anciennes uniquement)", True),
             ("SHOPIFY_API_VERSION", "Version API (défaut: 2024-10)", False),
         ],
         "woocommerce": [
@@ -247,6 +336,43 @@ def _build_channel_fields_for_ui(db: Session) -> dict[str, list[dict[str, Any]]]
     return output
 
 
+def _build_supplier_fields_for_ui(db: Session) -> list[dict[str, Any]]:
+    """Structure de configuration des fournisseurs pour l'interface (secrets masqués)."""
+    db_map = get_channel_configs_map(db)
+    rows = {row.channel: row for row in db.scalars(select(ChannelConfig)).all()}
+    output: list[dict[str, Any]] = []
+    for key, cls in PROVIDERS.items():
+        cfg_key = supplier_config_key(key)
+        stored = db_map.get(cfg_key, {})
+        provider = cls(stored)
+        row = rows.get(cfg_key)
+        fields = []
+        for spec in cls.fields:
+            raw_val = stored.get(spec.key) or os.getenv(spec.key, "")
+            fields.append(
+                {
+                    "key": spec.key,
+                    "label": spec.label,
+                    "is_secret": spec.is_secret,
+                    "has_value": bool(raw_val),
+                    "masked_preview": _mask_secret(raw_val) if spec.is_secret and raw_val else "",
+                    "display_value": "" if spec.is_secret else (raw_val or spec.default),
+                }
+            )
+        output.append(
+            {
+                "key": key,
+                "label": cls.label,
+                "configured": provider.is_configured,
+                "ok": bool(row.connection_ok) if row else False,
+                "message": row.connection_message if row else "Jamais synchronisé",
+                "last_sync_at": row.last_checked_at if row else None,
+                "fields": fields,
+            }
+        )
+    return output
+
+
 def _serialize_dashboard(db: Session) -> dict[str, Any]:
     """Assemble toutes les donnees necessaires au rendu HTML ou JSON."""
     settings = ensure_settings(db)
@@ -284,6 +410,7 @@ def _serialize_dashboard(db: Session) -> dict[str, Any]:
         "logs": logs,
         "connections": connections,
         "channel_fields": _build_channel_fields_for_ui(db),
+        "suppliers": _build_supplier_fields_for_ui(db),
         "stats": {
             "total": len(products),
             "published": published_count,
@@ -329,7 +456,6 @@ def _serialize_product_json(p: Product) -> dict[str, Any]:
                 "external_url": o.external_url,
                 "published_price": o.published_price,
                 "published_stock": o.published_stock,
-                "is_dry_run": o.is_dry_run,
                 "last_error": o.last_error,
             }
             for o in p.offers
@@ -350,7 +476,6 @@ async def get_state(db: Session = Depends(get_db)):
     settings: AppSettings = data["settings"]
     return {
         "settings": {
-            "dry_run": settings.dry_run,
             "auto_publish": settings.auto_publish,
             "min_margin_pct": settings.min_margin_pct,
             "target_margin_pct": settings.target_margin_pct,
@@ -380,14 +505,6 @@ async def get_state(db: Session = Depends(get_db)):
             for log in data["logs"]
         ],
     }
-
-
-@app.post("/api/settings/mode")
-async def toggle_mode(payload: ModeUpdatePayload, db: Session = Depends(get_db)):
-    settings = ensure_settings(db)
-    settings.dry_run = payload.dry_run
-    db.commit()
-    return {"dry_run": settings.dry_run}
 
 
 @app.post("/api/settings/auto")
@@ -432,18 +549,17 @@ async def recheck_connections(db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/connections/{channel}")
-async def save_channel_credentials(
-    channel: str,
+def _store_config(
+    db: Session,
+    row_key: str,
     payload: ChannelCredentialsPayload,
-    db: Session = Depends(get_db),
-):
-    if channel not in CHANNELS:
-        raise HTTPException(status_code=404, detail="Canal inconnu")
-
-    row = db.get(ChannelConfig, channel)
+    secret_keys: set[str],
+    allowed_keys: Optional[set[str]] = None,
+) -> None:
+    """Enregistre (ou efface) la configuration d'un canal ou fournisseur dans ChannelConfig."""
+    row = db.get(ChannelConfig, row_key)
     if row is None:
-        row = ChannelConfig(channel=channel)
+        row = ChannelConfig(channel=row_key)
         db.add(row)
 
     try:
@@ -456,16 +572,9 @@ async def save_channel_credentials(
     if payload.clear:
         existing = {}
     else:
-        secret_keys = {
-            "SHOPIFY_ACCESS_TOKEN",
-            "WOOCOMMERCE_CONSUMER_KEY",
-            "WOOCOMMERCE_CONSUMER_SECRET",
-            "EBAY_CLIENT_SECRET",
-            "EBAY_REFRESH_TOKEN",
-            "AMAZON_LWA_CLIENT_SECRET",
-            "AMAZON_LWA_REFRESH_TOKEN",
-        }
         for k, v in payload.values.items():
+            if allowed_keys is not None and k not in allowed_keys:
+                continue
             cleaned = (v or "").strip()
             if "•••" in cleaned:
                 continue
@@ -477,6 +586,28 @@ async def save_channel_credentials(
 
     row.config_json = json.dumps(existing, ensure_ascii=False)
     db.commit()
+
+
+@app.post("/api/connections/{channel}")
+async def save_channel_credentials(
+    channel: str,
+    payload: ChannelCredentialsPayload,
+    db: Session = Depends(get_db),
+):
+    if channel not in CHANNELS:
+        raise HTTPException(status_code=404, detail="Canal inconnu")
+
+    secret_keys = {
+        "SHOPIFY_ACCESS_TOKEN",
+        "SHOPIFY_CLIENT_SECRET",
+        "WOOCOMMERCE_CONSUMER_KEY",
+        "WOOCOMMERCE_CONSUMER_SECRET",
+        "EBAY_CLIENT_SECRET",
+        "EBAY_REFRESH_TOKEN",
+        "AMAZON_LWA_CLIENT_SECRET",
+        "AMAZON_LWA_REFRESH_TOKEN",
+    }
+    _store_config(db, channel, payload, secret_keys)
 
     settings = ensure_settings(db)
     statuses = await check_all_connections(db, settings)
@@ -531,7 +662,7 @@ async def get_product_detail(product_id: int, db: Session = Depends(get_db)):
     configs = get_channel_configs_map(db)
     validations: dict[str, Any] = {}
     for ch in CHANNELS:
-        pub = build_publisher(ch, dry_run=settings.dry_run, channel_configs=configs)
+        pub = build_publisher(ch, channel_configs=configs)
         val = pub.validate_product(product)
         validations[ch] = {
             "is_valid": val.is_valid,
@@ -547,7 +678,6 @@ async def get_product_detail(product_id: int, db: Session = Depends(get_db)):
     return {
         "product": _serialize_product_json(product),
         "validations": validations,
-        "dry_run": settings.dry_run,
         "logs": [
             {
                 "channel": lg.channel,
@@ -631,38 +761,11 @@ async def verify_single_product(product_id: int, db: Session = Depends(get_db)):
     return {"verification": res, "product": _serialize_product_json(product)}
 
 
-@app.post("/api/products/{product_id}/simulate-out-of-stock")
-async def simulate_out_of_stock(product_id: int, db: Session = Depends(get_db)):
-    product = db.get(Product, product_id)
-    if product is None:
-        raise HTTPException(status_code=404, detail="Produit introuvable")
-    settings = ensure_settings(db)
-    res = await run_stock_protection_cycle(db, settings, forced_zero_product_id=product_id)
-    return {"protection": res}
-
-
 @app.post("/api/products/publish-ready")
 async def publish_all_ready(db: Session = Depends(get_db)):
     settings = ensure_settings(db)
     summary = await bulk_publish_ready(db, settings)
     return summary
-
-
-@app.post("/api/import/demo")
-async def import_demo_opportunities(db: Session = Depends(get_db)):
-    settings = ensure_settings(db)
-    records = DemoSupplierConnector.get_opportunities()
-    touched: list[Product] = []
-    created = 0
-    for rec in records:
-        prod, is_new = upsert_product_from_record(db, rec, settings)
-        touched.append(prod)
-        if is_new:
-            created += 1
-    db.commit()
-
-    auto_published = await evaluate_auto_publish(db, touched, settings)
-    return {"imported": len(touched), "created": created, "auto_published": auto_published}
 
 
 @app.post("/api/import/csv")
@@ -671,13 +774,10 @@ async def import_csv_products(
     db: Session = Depends(get_db),
 ):
     settings = ensure_settings(db)
-    if file is not None and file.filename:
-        raw = await file.read()
-        records = parse_csv_products(raw.decode("utf-8", errors="replace"), source_name=file.filename)
-    elif SAMPLE_CSV_PATH.exists():
-        records = CsvSupplierConnector(SAMPLE_CSV_PATH).load_products()
-    else:
-        return JSONResponse({"imported": 0, "created": 0, "auto_published": 0})
+    if file is None or not file.filename:
+        raise HTTPException(status_code=400, detail="Aucun fichier CSV fourni.")
+    raw = await file.read()
+    records = parse_csv_products(raw.decode("utf-8", errors="replace"), source_name=file.filename)
 
     touched: list[Product] = []
     created = 0
@@ -718,6 +818,42 @@ async def import_json_feed(payload: JsonFeedImportPayload, db: Session = Depends
     return {"imported": len(touched), "created": created, "auto_published": auto_published}
 
 
+@app.post("/api/suppliers/sync")
+async def sync_suppliers_now(only: Optional[str] = None, db: Session = Depends(get_db)):
+    """Lance immédiatement la récupération des produits chez les fournisseurs configurés."""
+    if only is not None and only not in PROVIDERS:
+        raise HTTPException(status_code=404, detail="Fournisseur inconnu")
+    settings = ensure_settings(db)
+    if sync_lock.locked():
+        raise HTTPException(status_code=409, detail="Une synchronisation est déjà en cours.")
+    async with sync_lock:
+        summary = await sync_suppliers(db, settings, only=only)
+    if not summary["sources"]:
+        raise HTTPException(status_code=400, detail="Aucun fournisseur configuré : ajoutez une clé API ou une URL de flux.")
+    return summary
+
+
+@app.post("/api/suppliers/{key}")
+async def save_supplier_config(
+    key: str,
+    payload: ChannelCredentialsPayload,
+    db: Session = Depends(get_db),
+):
+    cls = PROVIDERS.get(key)
+    if cls is None:
+        raise HTTPException(status_code=404, detail="Fournisseur inconnu")
+    secret_keys = {f.key for f in cls.fields if f.is_secret}
+    _store_config(db, supplier_config_key(key), payload, secret_keys, {f.key for f in cls.fields})
+
+    stored = get_channel_configs_map(db).get(supplier_config_key(key), {})
+    ok, message = await cls(stored).check()
+    row = db.get(ChannelConfig, supplier_config_key(key))
+    row.connection_ok = ok
+    row.connection_message = message[:255]
+    db.commit()
+    return {"supplier": key, "connected": ok, "message": message}
+
+
 @app.post("/api/protection/run")
 async def run_protection_now(db: Session = Depends(get_db)):
     settings = ensure_settings(db)
@@ -730,7 +866,275 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "main:app",
-        host=os.getenv("APP_HOST", "0.0.0.0"),
+        host=os.getenv("APP_HOST", "127.0.0.1"),
         port=int(os.getenv("APP_PORT", "8000")),
-        reload=True,
+        reload=os.getenv("APP_RELOAD", "false").lower() == "true",
     )
+
+
+# ---------------------------------------------------------------------------
+# Mode affiliation : vitrine publique de liens affiliés (aucun paiement, aucun stock)
+# ---------------------------------------------------------------------------
+from affiliate import (  # noqa: E402
+    AFFILIATE_CONFIG_KEY,
+    AffiliateError,
+    build_link,
+    detect_source,
+    ebay_search,
+    is_http_url,
+)
+from models import AffiliateItem, CustomerOrder, SocialPost  # noqa: E402
+
+
+class AffiliateItemPayload(BaseModel):
+    title: str
+    url: str
+    image_url: str = ""
+    price: Optional[float] = None
+    currency: str = "EUR"
+    source: str = ""
+    external_id: str = ""
+    already_affiliated: bool = False
+
+
+def _affiliate_cfg(db: Session) -> dict[str, str]:
+    return get_channel_configs_map(db).get(AFFILIATE_CONFIG_KEY, {}) or {}
+
+
+def _ebay_cfg(db: Session) -> dict[str, str]:
+    return get_channel_configs_map(db).get("ebay", {}) or {}
+
+
+@app.get("/affiliation", response_class=HTMLResponse)
+async def affiliation_admin(request: Request, db: Session = Depends(get_db)):
+    cfg = _affiliate_cfg(db)
+    items = db.query(AffiliateItem).order_by(AffiliateItem.id.desc()).all()
+    return templates.TemplateResponse(
+        request,
+        "affiliation.html",
+        {"request": request, "cfg": cfg, "items": items, "ebay_ready": bool(_ebay_cfg(db).get("EBAY_CLIENT_ID")),
+         "social": {k: ("•••• enregistré" if k.endswith("TOKEN") and v else v) for k, v in get_channel_configs_map(db).get("social", {}).items()},
+         "nets": social_configured(get_channel_configs_map(db).get("social", {})),
+         "posts": db.query(SocialPost).order_by(SocialPost.id.desc()).limit(8).all()},
+    )
+
+
+@app.get("/vitrine", response_class=HTMLResponse)
+async def vitrine(request: Request, db: Session = Depends(get_db)):
+    items = db.query(AffiliateItem).order_by(AffiliateItem.id.desc()).all()
+    cfg = _affiliate_cfg(db)
+    return templates.TemplateResponse(
+        request, "vitrine.html", {"request": request, "items": items, "site_name": cfg.get("SITE_NAME") or "Ma sélection"}
+    )
+
+
+@app.get("/go/{item_id}")
+async def affiliate_redirect(item_id: int, db: Session = Depends(get_db)):
+    item = db.get(AffiliateItem, item_id)
+    if item is None or not is_http_url(item.url):
+        raise HTTPException(status_code=404, detail="Lien introuvable")
+    item.clicks += 1
+    db.commit()
+    return Response(status_code=307, headers={"Location": item.url, "Referrer-Policy": "no-referrer-when-downgrade"})
+
+
+@app.post("/api/affiliate/settings")
+async def affiliate_save_settings(payload: ChannelCredentialsPayload, db: Session = Depends(get_db)):
+    _store_config(db, AFFILIATE_CONFIG_KEY, payload, set(), {"EBAY_CAMPAIGN_ID", "AMAZON_ASSOCIATE_TAG", "SITE_NAME"})
+    return {"ok": True}
+
+
+@app.get("/api/affiliate/search")
+async def affiliate_search(q: str, db: Session = Depends(get_db)):
+    if not q.strip():
+        raise HTTPException(status_code=400, detail="Saisissez un mot-clé")
+    try:
+        items = await ebay_search(q.strip(), _affiliate_cfg(db), _ebay_cfg(db))
+    except AffiliateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"eBay injoignable : {exc}") from exc
+    return {"items": items, "campaign_set": bool(_affiliate_cfg(db).get("EBAY_CAMPAIGN_ID"))}
+
+
+@app.post("/api/affiliate/items")
+async def affiliate_add_item(payload: AffiliateItemPayload, db: Session = Depends(get_db)):
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Titre obligatoire")
+    cfg = _affiliate_cfg(db)
+    try:
+        # Un lien déjà affilié (réseau Awin, lien eBay de la recherche…) est gardé tel quel.
+        url = payload.url.strip() if payload.already_affiliated else build_link(payload.url, cfg)
+    except AffiliateError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not is_http_url(url):
+        raise HTTPException(status_code=400, detail="Lien invalide")
+    source = payload.source or detect_source(url)
+    ext = payload.external_id.strip() or None
+    if ext and db.query(AffiliateItem).filter_by(source=source, external_id=ext).first():
+        raise HTTPException(status_code=409, detail="Déjà dans la vitrine")
+    item = AffiliateItem(
+        title=title[:500], url=url, source=source, external_id=ext, image_url=payload.image_url.strip(),
+        price=payload.price, currency=payload.currency or "EUR",
+    )
+    db.add(item)
+    db.commit()
+    return {"id": item.id}
+
+
+@app.delete("/api/affiliate/items/{item_id}")
+async def affiliate_delete_item(item_id: int, db: Session = Depends(get_db)):
+    item = db.get(AffiliateItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Introuvable")
+    db.delete(item)
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Commandes clients (import, fiche fournisseur, envoi du suivi)
+# ---------------------------------------------------------------------------
+from models import ORDER_ORDERED, ORDER_SHIPPED  # noqa: E402
+from orders import OrderError, fetch_shopify_orders, fetch_woo_orders, order_view, push_tracking  # noqa: E402
+
+
+class ManualOrderPayload(BaseModel):
+    channel: str = "ebay"
+    order_name: str
+    nom: str
+    adresse1: str
+    adresse2: str = ""
+    cp: str
+    ville: str
+    pays: str = "France"
+    pays_code: str = "FR"
+    tel: str = ""
+    email: str = ""
+    sku: str = ""
+    titre: str
+    qte: int = 1
+    prix: float = 0.0
+
+
+class TrackingPayload(BaseModel):
+    carrier: str = ""
+    tracking_number: str
+    supplier_order_ref: str = ""
+
+
+@app.get("/commandes", response_class=HTMLResponse)
+async def orders_page(request: Request, db: Session = Depends(get_db)):
+    rows = db.query(CustomerOrder).order_by(CustomerOrder.id.desc()).limit(200).all()
+    return templates.TemplateResponse(request, "commandes.html", {"request": request, "orders": [order_view(db, o) for o in rows]})
+
+
+@app.post("/api/orders/fetch")
+async def orders_fetch(db: Session = Depends(get_db)):
+    cfgs = get_channel_configs_map(db)
+    out: dict[str, Any] = {"new": 0, "errors": []}
+    for fn in (fetch_shopify_orders, fetch_woo_orders):
+        try:
+            out["new"] += await fn(db, cfgs)
+        except (OrderError, httpx.HTTPError) as exc:
+            db.rollback()
+            out["errors"].append(str(exc))
+    return out
+
+
+@app.post("/api/orders/manual")
+async def orders_manual(p: ManualOrderPayload, db: Session = Depends(get_db)):
+    from orders import _save_order
+
+    customer = {"nom": p.nom, "adresse1": p.adresse1, "adresse2": p.adresse2, "cp": p.cp, "ville": p.ville,
+                "pays": p.pays, "pays_code": p.pays_code, "tel": p.tel, "email": p.email}
+    lines = [{"sku": p.sku, "titre": p.titre, "qte": max(1, p.qte), "prix": p.prix}]
+    if not _save_order(db, p.channel, p.order_name.strip(), p.order_name.strip(), customer, lines, p.prix * max(1, p.qte)):
+        raise HTTPException(status_code=409, detail="Commande déjà enregistrée")
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/orders/{order_id}/ordered")
+async def order_mark_ordered(order_id: int, ref: str = "", db: Session = Depends(get_db)):
+    o = db.get(CustomerOrder, order_id)
+    if o is None:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    o.status, o.supplier_order_ref = ORDER_ORDERED, ref.strip()
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/orders/{order_id}/ship")
+async def order_ship(order_id: int, p: TrackingPayload, db: Session = Depends(get_db)):
+    o = db.get(CustomerOrder, order_id)
+    if o is None:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    if not p.tracking_number.strip():
+        raise HTTPException(status_code=400, detail="Numéro de suivi obligatoire")
+    o.carrier, o.tracking_number = p.carrier.strip(), p.tracking_number.strip()
+    if p.supplier_order_ref.strip():
+        o.supplier_order_ref = p.supplier_order_ref.strip()
+    try:
+        msg = await push_tracking(db, o, get_channel_configs_map(db))
+    except (OrderError, httpx.HTTPError) as exc:
+        o.last_error = str(exc)[:500]
+        db.commit()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if o.channel not in ("shopify", "woocommerce"):
+        o.status = ORDER_SHIPPED
+        db.commit()
+    return {"message": msg}
+
+
+# ---------------------------------------------------------------------------
+# Réseaux sociaux (publication automatique de la vitrine)
+# ---------------------------------------------------------------------------
+from social import NETWORKS, SOCIAL_CONFIG_KEY, SocialError, configured as social_configured, post_item  # noqa: E402
+
+
+@app.post("/api/social/settings")
+async def social_settings(payload: ChannelCredentialsPayload, db: Session = Depends(get_db)):
+    keys = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "FACEBOOK_PAGE_ID", "FACEBOOK_PAGE_TOKEN", "PUBLIC_URL", "SOCIAL_AUTO", "SOCIAL_POSTS_PER_DAY"}
+    _store_config(db, SOCIAL_CONFIG_KEY, payload, {"TELEGRAM_BOT_TOKEN", "FACEBOOK_PAGE_TOKEN"}, keys)
+    return {"ok": True, "networks": social_configured(get_channel_configs_map(db).get(SOCIAL_CONFIG_KEY, {}))}
+
+
+@app.post("/api/social/post/{item_id}")
+async def social_post_now(item_id: int, network: str, db: Session = Depends(get_db)):
+    cfg = get_channel_configs_map(db).get(SOCIAL_CONFIG_KEY, {})
+    item = db.get(AffiliateItem, item_id)
+    if item is None or network not in NETWORKS or network not in social_configured(cfg):
+        raise HTTPException(status_code=400, detail="Produit ou réseau non configuré")
+    try:
+        msg = await post_item(network, item, cfg)
+        ok = True
+    except (SocialError, httpx.HTTPError) as exc:
+        msg, ok = str(exc), False
+    db.add(SocialPost(item_id=item.id, network=network, ok=ok, message=msg[:500]))
+    db.commit()
+    if not ok:
+        raise HTTPException(status_code=502, detail=msg)
+    return {"message": msg}
+
+
+@app.get("/gains", response_class=HTMLResponse)
+async def gains_page(request: Request):
+    return templates.TemplateResponse(request, "gains.html", {"request": request})
+
+
+@app.post("/api/orders/{order_id}/supplier")
+async def order_at_supplier(order_id: int, confirm: bool = False, db: Session = Depends(get_db)):
+    """confirm=false : vérification sans dépense (BigBuy). confirm=true : passe réellement la commande fournisseur."""
+    from fulfill import FulfillError, preview_or_order
+
+    o = db.get(CustomerOrder, order_id)
+    if o is None:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    if confirm and o.supplier_order_ref:
+        raise HTTPException(status_code=409, detail="Déjà commandée chez le fournisseur : " + o.supplier_order_ref)
+    try:
+        return await preview_or_order(db, o, get_channel_configs_map(db), confirm)
+    except FulfillError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

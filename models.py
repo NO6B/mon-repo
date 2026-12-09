@@ -39,7 +39,8 @@ class AppSettings(Base):
     __tablename__ = "app_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    dry_run: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Colonne historique conservée pour compatibilité avec d'anciennes bases : non utilisée (publication toujours réelle).
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     auto_publish: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     min_margin_pct: Mapped[float] = mapped_column(Float, default=20.0, nullable=False)
     target_margin_pct: Mapped[float] = mapped_column(Float, default=32.0, nullable=False)
@@ -190,7 +191,8 @@ class ChannelOffer(Base):
     published_price: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     published_stock: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default=STATUS_DRAFT, nullable=False)
-    is_dry_run: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Colonne historique conservée pour compatibilité : toujours False.
+    is_dry_run: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
     last_synced_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -210,7 +212,7 @@ class PublishLog(Base):
     )
     channel: Mapped[str] = mapped_column(String(32), default="system", nullable=False)
     action: Mapped[str] = mapped_column(String(48), nullable=False)
-    mode: Mapped[str] = mapped_column(String(16), default="dry_run", nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), default="live", nullable=False)
     success: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     payload_preview: Mapped[str] = mapped_column(Text, default="", nullable=False)
@@ -219,3 +221,61 @@ class PublishLog(Base):
     )
 
     product: Mapped[Optional[Product]] = relationship("Product", back_populates="logs")
+
+
+class AffiliateItem(Base):
+    """Produit de la vitrine d'affiliation : le client achète chez le vendeur, vous touchez une commission."""
+
+    __tablename__ = "affiliate_items"
+    __table_args__ = (UniqueConstraint("source", "external_id", name="uq_affiliate_source_ext"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)  # lien final (affilié)
+    source: Mapped[str] = mapped_column(String(32), default="autre", nullable=False)  # ebay / amazon / autre
+    external_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    image_url: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    currency: Mapped[str] = mapped_column(String(8), default="EUR", nullable=False)
+    clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+ORDER_NEW = "À commander"
+ORDER_ORDERED = "Commandée chez le fournisseur"
+ORDER_SHIPPED = "Suivi envoyé au client"
+ORDER_ERROR = "Erreur"
+
+
+class CustomerOrder(Base):
+    """Commande client reçue sur une boutique (ou saisie à la main) à faire livrer par le fournisseur."""
+
+    __tablename__ = "customer_orders"
+    __table_args__ = (UniqueConstraint("channel", "external_order_id", name="uq_order_channel_ext"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    external_order_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    order_name: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(64), default=ORDER_NEW, nullable=False)
+    customer_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # nom, adresse, tel, email
+    lines_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # sku, titre, quantité, prix
+    total: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    supplier_order_ref: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    carrier: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    tracking_number: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class SocialPost(Base):
+    """Historique des publications automatiques sur les réseaux sociaux."""
+
+    __tablename__ = "social_posts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    item_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    network: Mapped[str] = mapped_column(String(32), nullable=False)
+    ok: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    posted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
